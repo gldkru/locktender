@@ -1,0 +1,12 @@
+# Built-in Locktender language pack: JVM — Java, Kotlin, Scala (Gradle & Maven Surefire)
+id = "jvm"
+name = "JVM / Java / Kotlin (Gradle & Maven)"
+extensions = [".java", ".kt", ".scala"]
+junit_hint = "Copy or symlink build/test-results/test/TEST-*.xml into $LOCKTENDER_JUNIT_PATH"
+
+[[rules]]
+description = "Gradle test console failure (`com.acme.OrderServiceTest > shouldRetry() FAILED`)"
+suffix = " FAILED"
+capture = "full"
+require_all_contains = [" > "]
+segment_delimiter = " > "

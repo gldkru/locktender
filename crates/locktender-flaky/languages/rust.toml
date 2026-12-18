@@ -1,0 +1,24 @@
+# Built-in Locktender language pack: Rust (`cargo test`, `cargo-nextest`, `libtest`)
+id = "rust"
+name = "Rust (cargo test / nextest)"
+extensions = [".rs"]
+junit_hint = "cargo nextest run --profile ci (writes JUnit XML to $LOCKTENDER_JUNIT_PATH)"
+
+[[rules]]
+description = "Standard rustc libtest failure (`test module::case ... FAILED`)"
+prefix = "test "
+split_on = " ... "
+rhs_starts_with = "FAILED"
+capture = "before_split"
+
+[[rules]]
+description = "Slow-test threshold failure (`✗ slow test crate::test_name: 14.2s >= 10.0s`)"
+prefix = "✗ slow test "
+capture = "first_token"
+trim_trailing_chars = ":"
+
+[[rules]]
+description = "Rust libtest captured failure block (`---- module::case stdout ----`)"
+prefix = "---- "
+suffix = " stdout ----"
+capture = "full"

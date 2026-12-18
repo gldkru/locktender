@@ -1,0 +1,22 @@
+# Built-in Locktender language pack: JavaScript & TypeScript (Playwright, Vitest, Jest)
+id = "javascript"
+name = "JavaScript / TypeScript (Playwright, Vitest, Jest)"
+extensions = [".ts", ".tsx", ".js", ".jsx", ".mjs"]
+junit_hint = "PLAYWRIGHT_JUNIT_OUTPUT_NAME=\"$LOCKTENDER_JUNIT_PATH\" npx playwright test --reporter=line,junit"
+
+[[rules]]
+description = "Vitest / Jest failure header (`FAIL  src/cart.test.ts > Cart > recalculates discount`)"
+prefix = "FAIL "
+capture = "full"
+require_all_contains = [" > "]
+segment_delimiter = " > "
+strip_line_col = true
+
+[[rules]]
+description = "Playwright summary line (`1) [chromium] › e2e/login.spec.ts:42:7 › Auth › signs in`)"
+strip_numbered_list = true
+capture = "full"
+require_all_contains = [" › "]
+require_any_contains = [".spec.", ".test."]
+segment_delimiter = " › "
+strip_line_col = true

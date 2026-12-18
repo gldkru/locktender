@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # Engine tests run the bundled TypeScript plugins end to end.
+      - uses: oven-sh/setup-bun@v2
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.name "Locktender CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+      - run: cargo check --workspace --all-targets
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  plugins:
+    name: TypeScript plugins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Build plugins and SDK
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          for f in plugins/*/*.ts sdk/ts/locktender-plugin.ts; do
+            echo "::group::bun build $f"
+            bun build "$f" --target bun --outdir "$out/$(dirname "$f")"
+            echo "::endgroup::"
+          done
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

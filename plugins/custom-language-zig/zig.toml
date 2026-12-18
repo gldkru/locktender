@@ -1,0 +1,16 @@
+# Example custom language pack for `[flaky] languages_dir = "/etc/locktender/languages"`.
+# Built-in languages (Rust, Go, Python, Ruby, JS/Playwright, JVM, .NET, PHP, Elixir) are already
+# compiled directly into `crates/locktender-flaky/languages/*.toml` — you do NOT need to deploy them.
+# Drop custom `<lang>.toml` files into `languages_dir` only to add new languages or override rules
+# at runtime without recompiling `locktender` (`locktender languages list` / `locktender languages parse --log <file>`).
+
+id = "zig"
+name = "Zig (zig build test)"
+extensions = [".zig"]
+junit_hint = "Emit JUnit XML to $LOCKTENDER_JUNIT_PATH when available"
+
+[[rules]]
+description = "Zig test runner failure (`FAIL (TestName)`)"
+prefix = "FAIL ("
+suffix = ")"
+capture = "full"

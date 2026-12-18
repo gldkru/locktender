@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/locktender-core",
+  "crates/locktender-flaky",
+  "crates/locktender-resources",
+  "crates/locktender-git",
+  "crates/locktender-runner",
+  "crates/locktender-forge",
+  "crates/locktender-tui",
+  "crates/locktender-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/gldkru/locktender"
+publish = false
+
+[workspace.dependencies]
+locktender-core = { path = "crates/locktender-core" }
+locktender-flaky = { path = "crates/locktender-flaky" }
+locktender-resources = { path = "crates/locktender-resources" }
+locktender-git = { path = "crates/locktender-git" }
+locktender-runner = { path = "crates/locktender-runner" }
+locktender-forge = { path = "crates/locktender-forge" }
+locktender-tui = { path = "crates/locktender-tui" }
+
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.15"
+thiserror = "2.0"
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "process", "time", "sync", "signal", "io-util", "net"] }
+toml = "0.8"

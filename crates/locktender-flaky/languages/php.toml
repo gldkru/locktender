@@ -1,0 +1,12 @@
+# Built-in Locktender language pack: PHP (`PHPUnit` / `Pest`)
+id = "php"
+name = "PHP (PHPUnit / Pest)"
+extensions = [".php"]
+junit_hint = "vendor/bin/phpunit --log-junit \"$LOCKTENDER_JUNIT_PATH\""
+
+[[rules]]
+description = "PHPUnit numbered failure (`1) Tests\\Feature\\CheckoutTest::test_card_retry`)"
+require_numbered_list = true
+strip_numbered_list = true
+capture = "first_token"
+require_all_contains = ["::"]

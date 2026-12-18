@@ -1,0 +1,250 @@
+# Locktender example configuration (sized for a 16-core / 32 GB host)
+# Copy to /etc/locktender/locktender.toml and adjust repo + commands.
+
+[repo]
+forge = "github" # "github" | "gitlab" | "git" | "external"
+owner = "your-org"
+name = "your-repo"
+target_branch = "main"
+remote_url = "git@github.com:your-org/your-repo.git"
+poll_interval_secs = 10
+gate_context = "locktender/gate"
+# Optional native GitLab REST API v4 settings (`forge = "gitlab"`, requires `GITLAB_TOKEN` env):
+# gitlab_api_base = "https://gitlab.corp.local/api/v4"
+# gitlab_project_id = "your-org/your-repo" # or numeric ID "42"
+
+# Optional Pluggable External Forge (`forge = "external"`, e.g. GitLab Self-Hosted / Gitea / Bitbucket, `RFC 0008` Section 4):
+# [repo.external_forge]
+# fetch_refspecs  = ["+refs/merge-requests/*/head:refs/remotes/origin/mr/*"]
+# list_prs_cmd    = "./plugins/external-forge-gitlab/list-mrs.ts"
+# set_status_cmd  = "./plugins/external-forge-gitlab/set-status.ts"
+# reject_pr_cmd   = "./plugins/external-forge-gitlab/reject-mr.ts"
+
+[storage]
+root_dir = "/srv/locktender/your-repo"
+
+[queue]
+max_batch_size = 6
+batch_wait_secs = 20
+aging_points_per_min = 2
+monster_diff_files_threshold = 40
+max_flaky_retries = 1
+main_update_policy = "smart" # "smart" | "fast_reverify" | "strict"
+merge_strategy = "no_ff"     # "no_ff" | "squash" | "rebase"
+global_trigger_paths = [
+  "Cargo.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "migrations/**",
+]
+fast_track_paths = [
+  "docs/**",
+  "*.md",
+  ".agents/**",
+]
+
+# Optional Automatic Generated/Lockfile Conflict Resolvers (`strategy = "regenerate" | "ours" | "theirs" | "union"`):
+# Triggered ONLY when 100% of conflicting files in a PR match configured rules (preserving `--no-ff` 2nd-parent ancestry).
+# [[queue.conflict_resolvers]]
+# name = "rust-lockfile"
+# paths = ["Cargo.lock"]
+# strategy = "regenerate"
+# cmd = "cargo update --workspace --offline || cargo update --workspace"
+# timeout_secs = 60
+#
+# [[queue.conflict_resolvers]]
+# name = "go-codegen-and-mod"
+# paths = ["go.sum", "**/*.gen.go", "**/mock_*.go"]
+# strategy = "regenerate"
+# cmd = "go mod tidy && go generate ./..."
+# timeout_secs = 90
+
+[labels]
+p0 = "mq:p0"
+p1 = "mq:p1"
+ready = "mq:ready"
+low = "mq:low"
+fast = "mq:fast"
+rejected = "mq:rejected"
+
+[runner]
+backend = "local_slots" # "local_slots" | "docker_slots" | "external_ci"
+batch_slots = [0, 1]
+fast_slot = 2
+full_cmd = "./scripts/ci-full.sh"
+fast_cmd = "./scripts/ci-fast.sh"
+timeout_mins = 35
+preserve_caches = ["target", "node_modules", ".turbo", ".cache"]
+# Optional infra-teardown retry patterns (alongside standard POSIX `exit 75` `EX_TEMPFAIL`):
+# transient_infra_patterns = ["cannot connect to the docker daemon", "docker compose"]
+
+# Optional native Docker/Podman container runner (`backend = "docker_slots"`, `RFC 0006` Section 3.3):
+# [runner.docker]
+# image = "ghcr.io/your-org/ci-runner:latest"
+# docker_bin = "docker"
+# workdir = "/workspace"
+# cache_mount = "/cache"     # mounts persistent named volume `locktender_cache_<repo>_slot_<id>:/cache`
+# shm_size = "2g"            # prevents Chromium/Playwright `/dev/shm` crashes
+# map_host_user = true       # passes `--user <uid>:<gid>` so host `git clean` stays permission-safe
+
+# Optional External CI Orchestrator (`backend = "external_ci"`, e.g. Jenkins / TeamCity / Buildkite, `RFC 0008` Section 3):
+# [runner.external]
+# push_staging_ref    = "refs/heads/locktender-ci/slot-{slot}"
+# cleanup_staging_ref = true
+# poll_interval_secs  = 15
+# start_cmd  = "./plugins/external-ci-jenkins/start.ts"
+# poll_cmd   = "./plugins/external-ci-jenkins/poll.ts"   # exit 0 = pass, exit 10 = running, other = fail
+# cancel_cmd = "./plugins/external-ci-jenkins/cancel.ts"
+
+# Optional dynamic resource-aware slot scaling & Cold/Warm empirical calibration (`RFC 0004`).
+[runner.resources]
+enabled = true
+max_batch_slots = 3
+min_batch_slots = 1
+max_concurrent_cold_slots = 1
+# Optional forced hard budgets for shared servers (uncomment when the machine isn't 100% dedicated to CI):
+# max_cores = 8
+# max_ram_gb = 12.0
+reserve_cores = 0
+reserve_ram_gb = 4.0
+# Optional OS-level cgroup v2 hard isolation on Linux (`systemd-run --user --scope`: CPUQuota + MemoryMax + cgroup.kill):
+enforce_cgroup = false
+max_cpu_pressure_pct = 30.0
+max_mem_pressure_pct = 15.0
+max_load_per_core = 1.15
+min_free_disk_gb = 35.0
+cold_ram_multiplier = 1.35
+cold_cores_multiplier = 1.25
+calibration_min_samples = 2
+advisor_cooldown_hours = 6
+
+[runner.resources.full]
+min_cores = 6
+min_ram_gb = 9.0
+sidecar_ram_gb = 0.0 # set >0 (e.g. 2.5) if tests launch external Docker/Postgres stacks outside user cgroup
+
+[runner.resources.fast]
+min_cores = 2
+min_ram_gb = 2.0
+sidecar_ram_gb = 0.0
+
+# Optional distributed SSH warm-slot workers (`RFC 0006` Section 4):
+# [[runner.remote_slots]]
+# slot = 10
+# ssh_host = "ci-worker-2"
+# remote_root = "/srv/locktender-worker/your-repo"
+# enforce_cgroup = true
+
+# Optional Monorepo Disjoint Path Queues (`RFC 0007`).
+# Omit `[scopes.*]` entirely for a standard single-queue repository.
+# PRs touching 2+ scopes, unscoped shared directories, or `global_trigger_paths` automatically escalate to `global`.
+# [scopes.web]
+# paths = ["apps/web/**", "e2e/**"]
+# cmd = "./scripts/ci-web.sh"
+# min_cores = 4
+# min_ram_gb = 3.0
+#
+# [scopes.go_api]
+# paths = ["services/go-api/**"]
+# cmd = "./scripts/ci-go.sh"
+# min_cores = 4
+# min_ram_gb = 2.0
+
+# Optional Flaky Test Audit & Run-But-Defang Quarantine (`RFC 0005` & `RFC 0008`).
+[flaky]
+enabled = true
+quarantine_threshold = 2
+window_hours = 24
+quarantine_ttl_hours = 72
+auto_resolve_passes = 15
+# languages_dir = "/etc/locktender/languages" # drop custom `<lang>.toml` files here without recompiling Rust (see `plugins/custom-language.example.toml`)
+custom_failure_prefixes = [] # e.g. ["FAIL_SPEC:", "BROKEN_CASE:"] for quick one-line custom matchers
+# Cross-batch `main-flake` protection (detects trunk defects failing across >=2 pairwise-disjoint unrelated batches):
+main_flake_enabled = true
+main_flake_batch_threshold = 2
+main_flake_window_hours = 3
+main_flake_retry_cooldown_secs = 180
+main_flake_auto_quarantine = false      # opt-in temporary quarantine until a branch touching the test lands or TTL expires
+main_flake_quarantine_ttl_hours = 12
+
+# Optional Stage Progress Log Parser (`crates/locktender-tui` -> `locktender top` & `locktender status --json`):
+# [telemetry]
+# expected_full_stages = 8
+# expected_fast_stages = 3
+# stage_start_prefixes = ["▶ [locktender:stage] "]
+# stage_ok_prefixes    = ["✓ [locktender:stage] "]
+# stage_fail_prefixes  = ["✗ [locktender:stage] "]
+# stage_aliases = { "Database integration & migrations" = "DB Suite" }
+
+# Optional Proactive Open-PR/MR Drift Watcher & Generated-File Branch Auto-Updater (`[open_prs]`):
+# When `target_branch` advances (via polling or `[webhooks]` Push Hook), inspects all open non-draft PRs/MRs in `bare.git`:
+# - Clean or already up-to-date -> untouched (zero extra merge commits).
+# - 100% of conflicts match `[[queue.conflict_resolvers]]` -> regenerates & non-force CAS fast-forwards the PR branch (`-p <pr_head> -p <target>`).
+# - Source-code conflicts -> posts a deduplicated conflict note on the PR/MR and emits `pr.conflict` on `[[plugins]]`.
+# [open_prs]
+# enabled = true
+# auto_resolve_generated = true
+# notify_on_code_conflict = true
+# push_ci_skip = false # set `true` on GitLab if auto-sync commits should pass `-o ci.skip`
+# commit_message = "chore(locktender): merge {target_branch} and regenerate files"
+
+# Optional sub-10ms Incoming HTTP Webhook Listener (`/webhooks/github`, `/webhooks/gitlab`, `/healthz`):
+[webhooks]
+enabled = false
+bind = "0.0.0.0:9876"
+secret_env = "LOCKTENDER_WEBHOOK_SECRET" # verifies `X-Hub-Signature-256` (HMAC-SHA256) & `X-Gitlab-Token` (required on non-loopback binds unless `allow_unsigned = true`)
+debounce_ms = 1500
+
+# Optional Single-Daemon Multi-Repository Shared Runner Broker (idle CPU/RAM borrows elastically across repos):
+# include_configs = ["/etc/locktender/repo-go.toml", "/etc/locktender/repo-python.toml"]
+#
+# [[repos]]
+# forge = "git"
+# owner = "your-org"
+# name = "second-service"
+# remote_url = "git@github.com:your-org/second-service.git"
+# root_dir = "/srv/locktender/second-service"
+# batch_slots = [10, 11]
+# fast_slot = 12
+# full_cmd = "./scripts/ci-full.sh"
+
+# Optional Universal Event-Bus & Policy-Gate Plugins (`RFC 0008` Section 2).
+# Receives `PluginEventEnvelope` JSON v1 on `stdin` (+ flat `LOCKTENDER_*` env vars),
+# or delivers zero-code HTTP `POST` webhooks with `headers` + JSON-safe `body_template`.
+# First-party TypeScript + Bun plugins use `sdk/ts/locktender-plugin.ts` (compilable via `bun build --compile`).
+#
+# [[plugins]]
+# name = "team-webhook"
+# events = ["pr.conflict", "batch.land_rejected", "flaky.main_flake"]
+# webhook_url = "${CHAT_WEBHOOK_URL}"
+# headers = { Authorization = "Bearer ${CHAT_TOKEN}" }
+# body_template = '{"text":"{{subject}}\n\n{{markdown_body}}"}'
+# required_env = ["CHAT_WEBHOOK_URL", "CHAT_TOKEN"]
+#
+# [[plugins]]
+# name = "conflict-router"
+# events = ["pr.conflict"]
+# cmd = "./plugins/conflict-router/index.ts"
+# env = { LOCKTENDER_AGENT_PATTERNS = "agent/*,orca*,claude*,codex*", LOCKTENDER_HUMAN_WEBHOOK_URL = "https://hooks.slack.com/services/..." }
+#
+# [[plugins]]
+# name = "orca"
+# events = ["batch.landed", "pr.rejected", "flaky.quarantined", "config.advice", "plugin.ping"]
+# cmd = "./plugins/orca/index.ts"
+# required_env = ["LOCKTENDER_ORCA_TO"]
+# env = { LOCKTENDER_ORCA_TO = "run:run_example", LOCKTENDER_ORCA_FROM = "term_locktender_ci" }
+# timeout_secs = 10
+# on_error = "warn"
+#
+# [[plugins]]
+# name = "agent-cli"
+# events = ["pr.rejected", "flaky.quarantined"]
+# cmd = "./plugins/agent-cli/index.ts"
+# env = { LOCKTENDER_AGENT_DRIVER = "claude", LOCKTENDER_AGENT_WORKDIR = "/srv/worktrees/fixer" } # "claude" | "codex" | "agy"
+#
+# [[plugins]]
+# name = "deploy-freeze-gate"
+# mode = "policy_gate"
+# events = ["pre_land"]
+# cmd = "./plugins/deploy-freeze/index.ts" # outputs `{"allow": true}` or `{"allow": false, "reason": "..."}`
+# on_error = "deny"

@@ -1,0 +1,14 @@
+# Built-in Locktender language pack: Elixir (`ExUnit` / `mix test`)
+id = "elixir"
+name = "Elixir (ExUnit / mix test)"
+extensions = [".ex", ".exs"]
+junit_hint = "Use `junit_formatter` in test_helper.exs targeting $LOCKTENDER_JUNIT_PATH"
+
+[[rules]]
+description = "ExUnit rerun summary (`mix test test/my_app/orders_test.exs:42`)"
+prefix = "mix test "
+capture = "first_token"
+strip_quotes = true
+strip_dot_slash = true
+strip_line_col = true
+require_id_suffix = ".exs"

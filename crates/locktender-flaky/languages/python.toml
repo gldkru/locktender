@@ -1,0 +1,17 @@
+# Built-in Locktender language pack: Python (`pytest`)
+id = "python"
+name = "Python (pytest)"
+extensions = [".py"]
+junit_hint = "pytest --junitxml=\"$LOCKTENDER_JUNIT_PATH\""
+
+[[rules]]
+description = "Pytest short summary failure (`FAILED tests/test_auth.py::test_login - ...`)"
+prefix = "FAILED "
+capture = "first_token"
+require_any_contains = ["::", ".py"]
+
+[[rules]]
+description = "Pytest fixture/setup error (`ERROR tests/test_db.py::test_pool`)"
+prefix = "ERROR "
+capture = "first_token"
+require_any_contains = ["::", ".py"]

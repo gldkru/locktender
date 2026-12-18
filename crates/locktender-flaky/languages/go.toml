@@ -1,0 +1,10 @@
+# Built-in Locktender language pack: Go (`go test`, `gotestsum`)
+id = "go"
+name = "Go (go test / gotestsum)"
+extensions = [".go"]
+junit_hint = "gotestsum --junitfile \"$LOCKTENDER_JUNIT_PATH\" -- ./..."
+
+[[rules]]
+description = "Go testing package failure (`--- FAIL: TestSuite/SubCase (0.04s)`)"
+prefix = "--- FAIL: "
+capture = "first_token"

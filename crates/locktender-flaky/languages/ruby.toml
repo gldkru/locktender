@@ -1,0 +1,33 @@
+# Built-in Locktender language pack: Ruby (`RSpec`, Rails `Minitest`)
+id = "ruby"
+name = "Ruby (RSpec & Rails Minitest)"
+extensions = [".rb"]
+junit_hint = "bundle exec rspec --format progress --format RspecJunitFormatter --out \"$LOCKTENDER_JUNIT_PATH\""
+
+[[rules]]
+description = "RSpec failed example (`rspec ./spec/models/user_spec.rb:42 # ...` or `spec.rb[1:2:1]`)"
+prefix = "rspec "
+capture = "first_token"
+strip_quotes = true
+strip_dot_slash = true
+strip_bracket_index = false
+strip_line_col = false
+require_all_contains = [".rb"]
+
+[[rules]]
+description = "Rails Minitest (`bin/rails test test/models/user_test.rb:19`)"
+prefix = "bin/rails test "
+capture = "first_token"
+strip_quotes = true
+strip_dot_slash = true
+strip_line_col = false
+require_all_contains = [".rb"]
+
+[[rules]]
+description = "Rails Minitest (`rails test test/models/user_test.rb:19`)"
+prefix = "rails test "
+capture = "first_token"
+strip_quotes = true
+strip_dot_slash = true
+strip_line_col = false
+require_all_contains = [".rb"]

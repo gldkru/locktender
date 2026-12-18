@@ -1,0 +1,15 @@
+[package]
+name = "locktender-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Git plumbing (worktrees, merges, refs) used by Locktender."
+
+[dependencies]
+locktender-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

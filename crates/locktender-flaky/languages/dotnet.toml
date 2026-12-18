@@ -1,0 +1,11 @@
+# Built-in Locktender language pack: .NET — C# / F# (`dotnet test`)
+id = "dotnet"
+name = ".NET / C# / F# (dotnet test)"
+extensions = [".cs", ".fs"]
+junit_hint = "dotnet test --logger \"junit;LogFilePath=$LOCKTENDER_JUNIT_PATH\""
+
+[[rules]]
+description = "dotnet test VSTest failure (`Failed MyCorp.Billing.StripeTests.HandlesWebhook [42 ms]`)"
+prefix = "Failed "
+capture = "first_token"
+require_all_contains = ["."]

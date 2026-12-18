@@ -1,0 +1,169 @@
+# Operations Guide
+
+How to build, install, run, and upgrade a Locktender daemon on a CI host. For recipes (Docker CI, multi-repo hosts, Go/Python/Playwright, SSH worker slots) and the supported configuration profile, see [`FAQ_AND_RECIPES.md`](FAQ_AND_RECIPES.md) and its [Support tiers](FAQ_AND_RECIPES.md#support-tiers).
+
+> Locktender is **alpha**. The supported (Tier 1) setup is a private repository whose PRs come only from trusted authors/agents (no forks), `backend = "local_slots"`, and `forge = "git"` or GitHub/GitLab without fork PRs.
+
+---
+
+## 1. Prerequisites
+
+- **Git >= 2.38** (required for `git merge-tree --write-tree`; 2.40+ recommended).
+- Your project's build toolchain (Rust / Node / Python / Docker — whatever your test suite uses).
+- For GitHub: an SSH deploy key or fine-grained PAT (`GITHUB_TOKEN`) for a dedicated bot account (e.g. `your-org-locktender-bot`) with `Contents: Read & Write`, `Pull requests: Read & Write`, `Commit statuses: Read & Write`.
+
+## 2. Branch Protection (GitHub, once)
+
+In **Settings -> Rules -> Rulesets** for `main`:
+1. **Restrict updates:** allow pushes **only** from the Locktender bot, so nothing lands on `main` past the queue.
+2. **Require status checks:** require only `locktender/gate`.
+3. Leave *"Require branches to be up to date before merging"* **off** — Locktender enforces ancestry itself when it fast-forwards `main`.
+
+## 3. Submitting Work
+
+With a GitHub/GitLab forge, label PRs:
+
+| Label | Meaning |
+|---|---|
+| `mq:ready` | Normal priority (P2) |
+| `mq:p1` | High priority, jumps the normal queue |
+| `mq:p0` | Emergency hotfix, may preempt the active batch |
+| `mq:fast` | Fast-track: runs `fast_cmd` instead of the full suite |
+
+With `forge = "git"` (plain branches, no PRs):
+
+```bash
+locktender enqueue --config ~/.config/locktender/locktender.toml --branch feature/my-slice --priority ready
+locktender enqueue --config ~/.config/locktender/locktender.toml --branch fix/hotfix --priority p0
+locktender dequeue --config ~/.config/locktender/locktender.toml --branch feature/obsolete
+```
+
+**Rejections:** when a PR is ejected (merge conflict or a test failure isolated by bisection), Locktender replaces `mq:*` with `mq:rejected` and posts a comment tagged `<!-- locktender:rejection ... -->` with the conflicting paths or the failing log tail. Fix, push, remove `mq:rejected`, re-add `mq:ready`.
+
+## 4. Observability
+
+```bash
+locktender top    --config ~/.config/locktender/locktender.toml          # live terminal dashboard
+locktender status --config ~/.config/locktender/locktender.toml          # human summary
+locktender status --config ~/.config/locktender/locktender.toml --json   # machine-readable, for status bars / dashboards
+locktender flaky list --config ~/.config/locktender/locktender.toml
+locktender flaky quarantine --config ~/.config/locktender/locktender.toml --test "crate::mod::race_test" --reason "investigating" --notify-plugins
+locktender flaky resolve --config ~/.config/locktender/locktender.toml --test "crate::mod::race_test"
+locktender advise --config ~/.config/locktender/locktender.toml           # resource config advisor
+locktender plugins list --config ~/.config/locktender/locktender.toml
+locktender plugins ping --config ~/.config/locktender/locktender.toml
+```
+
+**Caller endpoint over SSH:** agents or developers on another machine don't need a local install; run the same commands remotely, e.g. `ssh ci-host locktender status --config ~/.config/locktender/locktender.toml --json`, or `ssh ci-host locktender enqueue ...` with `forge = "git"`. A status bar or dashboard script can poll the JSON this way.
+
+## 5. Slot Isolation in Your CI Script
+
+Several slots run concurrently. Make your test wrapper consume `LOCKTENDER_SLOT_ID` so slots never collide on ports, databases, or CPU:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+SLOT="${LOCKTENDER_SLOT_ID:-0}"
+
+# Per-slot CPU quota injected by Locktender (RFC 0004), with static fallback.
+# Locktender also exports LOCKTENDER_SLOT_WARMTH, LOCKTENDER_SLOT_RAM_MB, LOCKTENDER_CGROUP_ENFORCED,
+# LOCKTENDER_BASE_SHA, LOCKTENDER_COMMIT_SHA, LOCKTENDER_ATTEMPT, LOCKTENDER_QUARANTINED_TESTS.
+if [[ -n "${LOCKTENDER_SLOT_CORES:-}" ]]; then
+  export CARGO_BUILD_JOBS="${LOCKTENDER_SLOT_CORES}"
+  export RAYON_NUM_THREADS="${LOCKTENDER_SLOT_CORES}"
+  export PLAYWRIGHT_WORKERS="$(( (LOCKTENDER_SLOT_CORES + 1) / 2 ))"
+elif [[ "${LOCKTENDER_PROFILE:-full}" == "fast" ]]; then
+  export CARGO_BUILD_JOBS=3
+else
+  export CARGO_BUILD_JOBS=6
+fi
+
+export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/app_test_slot_${SLOT}"
+export REDIS_DB="${SLOT}"
+export TEST_HTTP_PORT="$((18080 + SLOT * 100))"
+export COMPOSE_PROJECT_NAME="ci_slot_${SLOT}"
+
+make build && make test
+```
+
+## 6. Install & Start
+
+```bash
+sudo mkdir -p /srv/locktender/app /etc/locktender
+sudo chown -R "$USER":"$USER" /srv/locktender
+
+cargo build --release -p locktender-cli
+sudo cp target/release/locktender /usr/local/bin/
+
+cp locktender.example.toml /etc/locktender/locktender.toml   # then edit
+locktender check-config --config /etc/locktender/locktender.toml
+
+# Optional: dry-run the built-in simulator (also verifies the git version)
+locktender sim --prs 40 --batch-size 6
+
+GITHUB_TOKEN="ghp_..." locktender daemon --config /etc/locktender/locktender.toml
+```
+
+Prebuilt binaries are also attached to GitHub Releases.
+
+## 7. systemd Unit
+
+`/etc/systemd/system/locktender.service`:
+
+```ini
+[Unit]
+Description=Locktender merge queue
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ci
+EnvironmentFile=/etc/locktender/env
+ExecStart=/usr/local/bin/locktender daemon --config /etc/locktender/locktender.toml
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### Resource isolation (`systemd --user` + cgroup v2)
+
+On a host shared with other services, run Locktender as a lingering user unit (`loginctl enable-linger <user>` + `~/.config/systemd/user/locktender.service`) and set hard ceilings:
+
+```toml
+[runner.resources]
+enabled = true
+max_cores = 8
+max_ram_gb = 12.0
+enforce_cgroup = true
+```
+
+With `enforce_cgroup = true`, `LocalSlotRunner` wraps each slot in `systemd-run --user --scope` (`CPUQuota`, `MemoryHigh`, `MemoryMax`), reads `memory.current` / `memory.peak`, and kills detached children (e.g. Playwright/Chromium) via `cgroup.kill`. If you run several separate daemons on one host, give them disjoint `batch_slots` IDs (e.g. `[0, 1]` and `[10, 11]`) so slot-derived ports and databases never collide.
+
+## 8. In-Place Upgrades
+
+From a source checkout on your workstation:
+
+```bash
+LOCKTENDER_HOST=ci-host scripts/deploy.sh [--wait]
+```
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LOCKTENDER_HOST` | yes | — | SSH host running the daemon |
+| `LOCKTENDER_SRC` | no | `locktender-src` | Source dir on the host (relative to `$HOME`) |
+| `LOCKTENDER_BIN_DIR` | no | `.local/bin` | Install dir on the host (relative to `$HOME`) |
+| `LOCKTENDER_CONFIG` | no | `.config/locktender/locktender.toml` | Config used for the pre-install check |
+| `LOCKTENDER_BUILD_JOBS` | no | `3` | Cargo build jobs |
+
+The script rsyncs the checkout to the host and starts `scripts/upgrade-host.sh` there as a transient `locktender-upgrade` user unit (`Nice=15`, `CPUWeight=20`, survives a dropped SSH session). The unit builds with `LOCKTENDER_BUILD_COMMIT=<sha>`, runs `check-config` with the new binary, and installs it by atomic rename. It never restarts the service itself.
+
+The daemon watches its own executable. A new binary that stays unchanged for 5 s is checked with `<new binary> check-config --config <cfg>`; a failing binary is logged and ignored until replaced again. A passing one starts a **drain**: no new batch or bisect shard starts (P0 preemption and the running batch's own flaky retry still do), the running batch finishes and lands, then the daemon exits with status `75` and systemd's `Restart=` starts the new binary. A drain longer than 60 min exits anyway; the interrupted batch is requeued at startup. Requires `Restart=on-failure` or `Restart=always`.
+
+Verify: `locktender --version` (`<version> (<sha>)`) and `journalctl --user -u locktender -g 'upgrade|restarting|daemon online'`.

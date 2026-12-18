@@ -1,0 +1,13 @@
+[package]
+name = "locktender-resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Host resource accounting and CI slot scheduling for Locktender."
+
+[dependencies]
+libc.workspace = true
+locktender-core.workspace = true
+serde.workspace = true
