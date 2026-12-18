@@ -640,7 +640,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "locktender-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -661,14 +661,14 @@ dependencies = [
 
 [[package]]
 name = "locktender-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "locktender-flaky"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "locktender-core",
  "serde",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "locktender-forge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "locktender-core",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "locktender-git"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "locktender-core",
  "tempfile",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "locktender-resources"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "locktender-core",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "locktender-runner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "locktender-core",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "locktender-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "locktender-core",
  "locktender-flaky",

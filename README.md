@@ -79,7 +79,16 @@ cargo build --release -p locktender-cli    # or grab a binary from Releases
 ./target/release/locktender sim
 ```
 
-Prebuilt binaries for Linux and macOS are attached to [GitHub Releases](https://github.com/gldkru/locktender/releases). Building from source needs a Rust toolchain; running needs `git` ≥ 2.38 (for `merge-tree --write-tree`).
+Prebuilt binaries on [GitHub Releases](https://github.com/gldkru/locktender/releases/latest):
+
+| Platform | Archive suffix |
+|---|---|
+| Linux x86_64, any distro (static) | `x86_64-unknown-linux-musl` |
+| Linux ARM64 / aarch64 (Graviton, Ampere, 64-bit Raspberry Pi OS), any distro (static) | `aarch64-unknown-linux-musl` |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| macOS Intel | `x86_64-apple-darwin` |
+
+Building from source needs a Rust toolchain; running needs `git` ≥ 2.38 (for `merge-tree --write-tree`).
 
 ## Features
 

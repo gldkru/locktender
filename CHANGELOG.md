@@ -2,6 +2,12 @@
 
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org/); before 1.0, minor versions may break configuration.
 
+## [0.1.1] - 2026-12-18
+
+- Linux release binaries are statically linked (musl) for x86_64 and ARM64 and run on any distribution; 0.1.0 Linux binaries required glibc 2.39.
+- 0.1.1 is a regular release, so `releases/latest` resolves to it.
+- Documentation: persona guides in `docs/guides/` (solo, GitHub/GitLab, CI server, integrations) and a "how it works" animation in the README.
+
 ## [0.1.0] - 2026-12-18
 
 First public release.
