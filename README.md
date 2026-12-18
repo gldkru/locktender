@@ -1,6 +1,19 @@
-# Locktender
+<p align="center">
+  <img src="docs/assets/locktender.png" alt="Locktender logo: a canal lock with two wooden gates" width="180">
+</p>
 
-**A self-hosted merge queue and warm-slot test runner for teams where many coding agents open pull requests at once.**
+<h1 align="center">Locktender</h1>
+
+<p align="center">
+  <b>A self-hosted merge queue and warm-slot test runner for teams where many coding agents open pull requests at once.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/gldkru/locktender/actions/workflows/ci.yml"><img src="https://github.com/gldkru/locktender/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/gldkru/locktender/releases"><img src="https://img.shields.io/github/v/release/gldkru/locktender?include_prereleases&sort=semver" alt="Release"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha">
+</p>
 
 Locktender is a single Rust daemon that runs next to your test machine. It takes ready branches or PRs, tests them together in batches on warm worktrees, and fast-forwards your target branch only with combinations that passed. When a batch fails, it bisects to the culprit and keeps the rest moving. State lives in SQLite; there is no SaaS and no external CI service to pay for.
 
