@@ -1,0 +1,220 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #f6f7f9; font-family: Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1f2430; }
+  #stage { position: relative; width: 760px; height: 580px; overflow: hidden; background: #f6f7f9; }
+  .abs { position: absolute; }
+  .brand { left: 28px; top: 20px; display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; color: #1769e0; }
+  .brand img { width: 34px; height: auto; }
+  .steps { right: 24px; top: 24px; display: flex; gap: 6px; font-size: 13px; font-weight: 600; }
+  .step { padding: 4px 10px; border-radius: 999px; color: #6b7280; background: #e9ecf1; }
+  .step.on { color: #fff; background: #1769e0; }
+  .h1 { left: 28px; top: 64px; font-size: 32px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.15; }
+  .h1 .a { color: #1f7a4d; } .h1 .b { color: #4a5260; }
+  .col { top: 164px; font-size: 16px; font-weight: 700; }
+  .card { left: 28px; width: 250px; height: 60px; border-radius: 12px; background: #e8eefb; border: 1px solid #c9d6f2; }
+  .card .num { position: absolute; left: 12px; top: 15px; width: 30px; height: 30px; border-radius: 50%; background: #1769e0; color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 15px; }
+  .card .name { position: absolute; left: 54px; top: 9px; font-size: 13px; font-weight: 700; }
+  .card .st { position: absolute; left: 54px; top: 27px; font-size: 19px; }
+  .chamber { left: 320px; top: 200px; width: 250px; height: 276px; border-radius: 14px; background: #eceef2; border: 2px solid #c3c8d0; overflow: hidden; }
+  .water { left: 0; width: 100%; bottom: 0; background: linear-gradient(#41a3f0, #1d7fe0); }
+  .water::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 16px;
+    background: radial-gradient(circle at 12px -2px, transparent 11px, #41a3f0 12px) repeat-x; background-size: 24px 16px; }
+  .housing { left: 425px; top: 180px; width: 40px; height: 40px; border-radius: 10px; background: #4b5059; box-shadow: 0 2px 0 #2f333a; }
+  .light { left: 433px; top: 188px; width: 24px; height: 24px; border-radius: 50%; }
+  .gate { width: 14px; height: 132px; top: 236px; border-radius: 4px; background:
+    linear-gradient(#e08a2e, #c56a1a); box-shadow: inset 0 26px 0 -20px #4b5059, inset 0 -26px 0 -20px #4b5059; }
+  .chip { width: 84px; height: 48px; border-radius: 10px; border: 2px solid #1769e0; background: #fff; overflow: hidden; }
+  .chip .fill { position: absolute; left: 0; top: 0; bottom: 0; background: #ffd98a; }
+  .chip .lbl { position: absolute; left: 14px; top: 9px; font-size: 22px; font-weight: 800; color: #1769e0; }
+  .chip .ico { position: absolute; right: 12px; top: 10px; font-size: 20px; font-weight: 800; }
+  .div-v { left: 444px; top: 236px; width: 2px; height: 130px; background: #9aa1ad; }
+  .div-h { left: 452px; top: 305px; width: 108px; height: 2px; background: #9aa1ad; }
+  .glabel { font-size: 12px; font-weight: 700; color: #6b7280; text-align: center; width: 110px; }
+  .mainline { left: 650px; top: 214px; width: 3px; height: 258px; background: #c3c8d0; border-radius: 2px; }
+  .commit { width: 16px; height: 16px; border-radius: 50%; border: 3px solid #9aa1ad; background: #f6f7f9; }
+  .clabel { font-size: 12px; color: #6b7280; }
+  .newc { left: 643px; top: 300px; width: 18px; height: 18px; border-radius: 50%; background: #1f7a4d; border: 3px solid #bfe6cf; }
+  .newl { left: 600px; top: 326px; width: 140px; text-align: center; font-size: 13px; font-weight: 700; color: #1f7a4d; line-height: 1.35; }
+  .caption { left: 28px; top: 500px; width: 704px; height: 56px; border-radius: 12px; background: #fff; border: 1px solid #dde1e7;
+    display: flex; align-items: center; padding: 0 18px; font-size: 18px; font-weight: 600; }
+  .veil { left: 0; top: 0; width: 100%; height: 100%; background: #f6f7f9; pointer-events: none; }
+  svg.overlay { position: absolute; left: 0; top: 0; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="abs brand"><img src="../locktender.png" alt="">locktender</div>
+  <div class="abs steps" id="steps"></div>
+  <div class="abs h1"><div class="a">Test the batch. Land it whole.</div><div class="b">Bisect only what breaks.</div></div>
+
+  <div class="abs col" style="left:28px">AI agents</div>
+  <div class="abs col" style="left:320px;color:#1769e0">locktender</div>
+  <div class="abs col" style="left:612px">your main</div>
+  <div id="cards"></div>
+
+  <div class="abs chamber"><div class="abs water" id="water"></div></div>
+  <div class="abs housing"></div>
+  <div class="abs light" id="light"></div>
+  <div class="abs gate" id="gateL" style="left:313px"></div>
+  <div class="abs gate" id="gateR" style="left:563px"></div>
+  <div class="abs div-v" id="divV"></div>
+  <div class="abs div-h" id="divH"></div>
+  <div class="abs glabel" id="g1"></div><div class="abs glabel" id="g2"></div><div class="abs glabel" id="g3"></div>
+
+  <div class="abs mainline"></div>
+  <div class="abs commit" style="left:643px;top:446px"></div><div class="abs clabel" style="left:668px;top:446px">earlier</div>
+  <div class="abs commit" style="left:643px;top:402px"></div><div class="abs clabel" style="left:668px;top:402px">earlier</div>
+  <div class="abs newc" id="newc"></div>
+  <div class="abs newl" id="newl">batch merged<br>A · B · C &nbsp;✓</div>
+
+  <svg class="overlay" width="760" height="580" id="svg">
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+      <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f7a4d"/></marker></defs>
+    <path id="arrBack" d="M 470 372 C 420 470, 330 460, 284 446" fill="none" stroke="#c0392b" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#ah)"/>
+    <path id="arrLand" d="M 578 300 C 605 300, 615 310, 636 309" fill="none" stroke="#1f7a4d" stroke-width="2.5" marker-end="url(#ag)"/>
+  </svg>
+  <div id="chips"></div>
+  <div class="abs caption" id="caption"></div>
+  <div class="abs veil" id="veil"></div>
+</div>
+<script>
+const DURATION = 16;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const p = (t, a, b) => ease(clamp((t - a) / (b - a)));
+const mix = (a, b, k) => a + (b - a) * k;
+const $ = id => document.getElementById(id);
+
+const CARD_Y = [200, 272, 344, 416];
+const HOME = { A: [343, 248], B: [343, 312], C: [463, 248], D: [463, 312] };
+const NAMES = ["A", "B", "C", "D"];
+const MAIN_PT = [612, 300];
+
+$("cards").innerHTML = CARD_Y.map((y, i) =>
+  `<div class="abs card" style="top:${y}px"><div class="num">${i + 1}</div><div class="name">Agent ${i + 1}</div><div class="st" id="st${i}"></div></div>`).join("");
+$("chips").innerHTML = NAMES.map(n =>
+  `<div class="abs chip" id="chip${n}"><div class="fill" id="fill${n}"></div><div class="lbl">${n}</div><div class="ico" id="ico${n}"></div></div>`).join("");
+$("steps").innerHTML = ["1 Queue", "2 Batch", "3 Bisect", "4 Land"].map((s, i) => `<div class="step" id="step${i}">${s}</div>`).join("");
+
+const CAPTIONS = [
+  [0.0, "Agents work on branches in parallel."],
+  [0.8, "Finished branches enter the queue."],
+  [3.0, "The exact merged tree A+B+C+D is tested once, on a warm slot."],
+  [5.8, "The batch failed: split it and test both halves in parallel."],
+  [8.3, "A+B pass. Split C+D again."],
+  [10.1, "D broke the build. Only D goes back to its agent."],
+  [11.4, "A, B and C land in one fast-forward push. main stays green."],
+];
+
+function chipState(n, t) {
+  const groupTest = (a, b) => (t >= a && t < b ? ["test", p(t, a, b)] : null);
+  if (t < 3.4) return ["idle", 0];
+  if (t < 5.8) return groupTest(3.4, 5.8);
+  if (t < 6.3) return ["fail", 0];
+  if (t < 6.7) return ["idle", 0];
+  if (t < 8.3) return groupTest(6.7, 8.3);
+  if (n === "A" || n === "B") return ["pass", 0];
+  if (t < 8.6) return ["fail", 0];
+  if (t < 8.9) return ["idle", 0];
+  if (t < 10.1) return groupTest(8.9, 10.1);
+  return n === "C" ? ["pass", 0] : ["fail", 0];
+}
+
+function render(t) {
+  const step = t < 3.0 ? 0 : t < 5.8 ? 1 : t < 11.4 ? 2 : 3;
+  for (let i = 0; i < 4; i++) $("step" + i).className = "step" + (i === step ? " on" : "");
+  $("caption").textContent = CAPTIONS.filter(c => t >= c[0]).pop()[1];
+
+  $("gateL").style.transformOrigin = "50% 0"; $("gateR").style.transformOrigin = "50% 0";
+  $("gateL").style.transform = `scaleY(${mix(0.06, 1, p(t, 3.0, 3.4))})`;
+  $("gateR").style.transform = `scaleY(${mix(1, 0.06, p(t, 12.0, 12.5))})`;
+
+  $("water").style.height = `${mix(46, 118, p(t, 11.4, 12.0))}px`;
+
+  const red = (t >= 5.8 && t < 6.7) || (t >= 8.3 && t < 8.6) || (t >= 10.1 && t < 11.4);
+  const amber = t >= 3.4 && !red && t < 11.4;
+  const green = t >= 11.4;
+  const color = green ? "#2fd35b" : red ? "#e5483b" : amber ? "#ffb020" : "#8b919b";
+  $("light").style.background = `radial-gradient(circle at 35% 35%, #fff9 0, #fff0 45%), ${color}`;
+  $("light").style.boxShadow = color === "#8b919b" ? "none" : `0 0 14px ${color}`;
+
+  const vOn = clamp(p(t, 6.3, 6.7) - p(t, 11.4, 11.8));
+  const hOn = clamp(p(t, 8.6, 8.9) - p(t, 11.4, 11.8));
+  $("divV").style.opacity = vOn; $("divH").style.opacity = hOn;
+  const labels = t < 3.4 || t >= 11.4 ? [] : t < 6.3 ? [["A+B+C+D", 390]] : t < 8.6 ? [["A+B", 330], ["C+D", 450]] : [["A+B", 330], ["C / D", 450]];
+  ["g1", "g2", "g3"].forEach((id, i) => {
+    const l = labels[i]; const el = $(id);
+    el.style.opacity = l ? 1 : 0;
+    if (!l) return;
+    el.textContent = l[0];
+    el.style.left = `${l[1]}px`;
+    el.style.top = "372px";
+  });
+
+  NAMES.forEach((n, i) => {
+    const el = $("chip" + n);
+    const depart = 0.8 + 0.45 * i;
+    const k = p(t, depart, depart + 0.7);
+    const from = [196, CARD_Y[i] + 6];
+    let [x, y] = [mix(from[0], HOME[n][0], k), mix(from[1], HOME[n][1], k)];
+    let opacity = t < depart ? 0 : clamp((t - depart) / 0.15);
+    let scale = 1;
+    if (n === "D" && t >= 10.6) {
+      const r = p(t, 10.6, 11.4);
+      x = mix(HOME.D[0], 196, r); y = mix(HOME.D[1], CARD_Y[3] + 6, r) - Math.sin(r * Math.PI) * 30;
+      opacity = 1 - p(t, 11.2, 11.5);
+    }
+    if (n !== "D" && t >= 12.5) {
+      const r = p(t, 12.5 + i * 0.12, 13.2 + i * 0.12);
+      x = mix(HOME[n][0], MAIN_PT[0], r); y = mix(HOME[n][1], MAIN_PT[1], r);
+      scale = mix(1, 0.4, r); opacity = 1 - p(t, 13.0 + i * 0.12, 13.3 + i * 0.12);
+    }
+    el.style.left = `${x}px`; el.style.top = `${y}px`; el.style.opacity = opacity;
+    el.style.transform = `scale(${scale})`;
+    const [st, prog] = chipState(n, t);
+    const colors = { idle: ["#1769e0", "#fff"], test: ["#d9930b", "#fff"], pass: ["#1f7a4d", "#e3f5ea"], fail: ["#c0392b", "#fbe5e2"] }[st];
+    el.style.borderColor = colors[0]; el.style.background = colors[1];
+    el.querySelector(".lbl").style.color = colors[0];
+    $("fill" + n).style.width = st === "test" ? `${prog * 100}%` : "0";
+    $("ico" + n).textContent = st === "pass" ? "✓" : st === "fail" ? "✗" : "";
+    $("ico" + n).style.color = colors[0];
+  });
+
+  $("arrBack").style.opacity = clamp(p(t, 10.4, 10.7) - p(t, 11.6, 12.0));
+  $("arrLand").style.opacity = p(t, 12.3, 12.6);
+
+  const c = p(t, 13.0, 13.4);
+  $("newc").style.opacity = c; $("newc").style.transform = `scale(${mix(0.3, 1, c)})`;
+  $("newl").style.opacity = p(t, 13.2, 13.6);
+
+  for (let i = 0; i < 4; i++) {
+    const depart = 0.8 + 0.45 * i;
+    let s = ["Working…", "#6b7280"];
+    if (t >= depart) s = ["Queued", "#1769e0"];
+    if (t >= 3.4) s = ["Testing", "#b7790b"];
+    if (i === 3 && t >= 11.2) s = ["Needs fix", "#c0392b"];
+    if (i < 3 && t >= 13.2) s = ["Merged ✓", "#1f7a4d"];
+    $("st" + i).textContent = s[0]; $("st" + i).style.color = s[1];
+  }
+
+  $("veil").style.opacity = Math.max(1 - p(t, 0, 0.35), p(t, DURATION - 0.4, DURATION));
+}
+window.render = render;
+window.DURATION = DURATION;
+
+if (location.hash !== "#capture") {
+  const t0 = performance.now();
+  const tick = now => { render(((now - t0) / 1000) % DURATION); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+} else {
+  render(0);
+}
+</script>
+</body>
+</html>
