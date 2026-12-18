@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           bin="target/${{ matrix.target }}/release/locktender"
           file "$bin"
-          file "$bin" | grep -Eq 'static(-pie)? linked'
+          file "$bin" | grep -Eq 'static(-pie|ally) linked'
           "$bin" --version
       - name: Package
         id: package
