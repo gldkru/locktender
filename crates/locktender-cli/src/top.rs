@@ -16,7 +16,7 @@ use locktender_tui::{
     render_top_frame,
 };
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, DaemonConfig};
 use crate::store::{SqliteStore, unix_now};
 
 pub fn render_top_snapshot(configs: &[AppConfig], now: UnixSecs) -> anyhow::Result<String> {
@@ -35,7 +35,11 @@ pub fn render_top_snapshot(configs: &[AppConfig], now: UnixSecs) -> anyhow::Resu
         &empty_state,
         &BTreeMap::new(),
     );
-    let host_view = build_host_view(first_cfg.runner.resources.enabled, &host_snap, &host_admission);
+    let host_view = build_host_view(
+        first_cfg.runner.resources.enabled,
+        &host_snap,
+        &host_admission,
+    );
 
     let mut repo_views = Vec::with_capacity(configs.len());
     for cfg in configs {
@@ -159,8 +163,11 @@ pub async fn run_top_dashboard(
     interval_ms: u64,
     once: bool,
 ) -> anyhow::Result<()> {
-    let primary = AppConfig::from_file(config_path)?;
-    let configs = primary.expand_repo_configs(config_path)?;
+    let loaded = DaemonConfig::load(config_path)?.load_projects();
+    for err in &loaded.errors {
+        eprintln!("[error] {err}");
+    }
+    let configs = loaded.projects;
 
     if once {
         print!("{}", render_top_snapshot(&configs, unix_now())?);

@@ -9,11 +9,11 @@ Answers to common architecture questions, polyglot setup recipes, and production
 
 **Tier 1 (supported production profile)** — the profile Locktender is developed and run against: a private repository whose PRs come only from your own agents/people (no fork PRs), `backend = "local_slots"`, `forge = "git"` (or GitHub/GitLab without fork PRs), `enforce_cgroup = false`, `regenerate` conflict resolvers on the host. Defects reachable in this profile block releases.
 
-**Tier 2 (experimental)** — fork/public repositories, `docker_slots`, `remote_slots`, `external_ci` (Jenkins), `[open_prs]` with auto conflict resolvers on GitHub/GitLab/external forges, several `[[repos]]` sharing one forge token. Hardening exists but is not release-gated; `locktender check-config` prints an `experimental (Tier 2)` warning when any of these is enabled.
+**Tier 2 (experimental)** — fork/public repositories, `docker_slots`, `remote_slots`, `external_ci` (Jenkins), `[open_prs]` with auto conflict resolvers on GitHub/GitLab/external forges, several projects sharing one forge token. Hardening exists but is not release-gated; `locktender check-config` prints an `experimental (Tier 2)` warning when any of these is enabled.
 
 Known limitations accepted for now:
 - **Untrusted forks:** no guarantee against a hostile fork PR. Host-mode `regenerate` and `local_slots` CI run as the daemon's uid; Docker log/JUnit handoff, remote worker file writes and reaping of stray regen containers are hardened best-effort only.
-- **Rate limits:** each `[[repos]]` entry keeps its own limiter even when sharing a token; a limited call may wait up to 5s inline, delaying other repos.
+- **Rate limits:** each project keeps its own limiter even when sharing a token; a limited call may wait up to 5s inline, delaying other projects.
 - **Remote push refusals:** classification of unknown GitHub rulesets (GH013) is heuristic. A content refusal rejects a PR only after another push was accepted in between; otherwise the PR is held and retried (at most every 10 min).
 - **Outage benches:** a bench may hold the queue up to 600s longer than strictly needed when other scopes are blocked by `pre_land` holds.
 - **Resources:** sidecar RAM accounting is approximate when two slot runs overlap; `peak_load1` in the advisor is host-wide.
@@ -612,13 +612,13 @@ debounce_ms = 1500                      # coalesces burst webhook POSTs per repo
 ```
 Point GitHub (`POST http://<runner>:9876/webhooks/github`, `X-Hub-Signature-256` HMAC-SHA256) or GitLab (`POST http://<runner>:9876/webhooks/gitlab`, `X-Gitlab-Token`) at the daemon to wake the reconciler in `<10 ms` instead of waiting for `poll_interval_secs`.
 
-### 10.3 Single-Daemon Multi-Repo Shared Broker (`[[repos]]` / `include_configs`) & `locktender top`
+### 10.3 One Daemon, Many Projects (Host Config) & `locktender top`
 
-Instead of static per-repo systemd hard caps that strand idle CPU cores, one `locktender daemon` can manage multiple repositories with **live cross-repo CPU/RAM reservation accounting** and `P0`-aware fair round-robin scheduling (an active repo elastically borrows 100% of an idle neighbor's capacity):
+Instead of static per-repo systemd hard caps that strand idle CPU cores, one `locktender daemon` can manage multiple repositories with **live cross-repo CPU/RAM reservation accounting** and `P0`-aware fair round-robin scheduling (an active repo elastically borrows 100% of an idle neighbor's capacity). Start it with a host config, a file without `[repo]`:
 ```toml
-include_configs = ["/etc/locktender/repo-go.toml", "/etc/locktender/repo-python.toml"]
-# Or inline via `[[repos]]` entries with disjoint `root_dir` and `batch_slots` (`[0, 1]`, `[10, 11]`, ...).
+include_configs = ["/etc/locktender/repo-go.toml", "/etc/locktender/projects.d"]
 ```
+Projects are added, drained and released, or rebuilt as their files change, without restarting the daemon; see [Operations: several projects on one host](OPERATIONS.md#several-projects-on-one-host).
 Monitor all managed repositories, host CPU/RAM/PSI gauges, active warm slots, stage progress bars, and queues in real time from any SSH session with:
 ```bash
 locktender top --config /etc/locktender/locktender.toml

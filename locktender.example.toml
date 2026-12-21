@@ -195,18 +195,9 @@ bind = "0.0.0.0:9876"
 secret_env = "LOCKTENDER_WEBHOOK_SECRET" # verifies `X-Hub-Signature-256` (HMAC-SHA256) & `X-Gitlab-Token` (required on non-loopback binds unless `allow_unsigned = true`)
 debounce_ms = 1500
 
-# Optional Single-Daemon Multi-Repository Shared Runner Broker (idle CPU/RAM borrows elastically across repos):
-# include_configs = ["/etc/locktender/repo-go.toml", "/etc/locktender/repo-python.toml"]
-#
-# [[repos]]
-# forge = "git"
-# owner = "your-org"
-# name = "second-service"
-# remote_url = "git@github.com:your-org/second-service.git"
-# root_dir = "/srv/locktender/second-service"
-# batch_slots = [10, 11]
-# fast_slot = 12
-# full_cmd = "./scripts/ci-full.sh"
+# Several projects on one daemon: start it with a host config (a file without `[repo]`) whose
+# `include_configs` lists project files like this one; `[webhooks]` then moves to the host config.
+# See docs/OPERATIONS.md#several-projects-on-one-host.
 
 # Optional Universal Event-Bus & Policy-Gate Plugins (`RFC 0008` Section 2).
 # Receives `PluginEventEnvelope` JSON v1 on `stdin` (+ flat `LOCKTENDER_*` env vars),

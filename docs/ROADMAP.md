@@ -17,7 +17,7 @@ Locktender is **alpha**. Behavior has been verified in the built-in simulator (`
 - `docker_slots` runner.
 - `remote_slots` (SSH worker fleet).
 - `external_ci` backends (e.g. the Jenkins plugin).
-- Several `[[repos]]` sharing one forge token (shared rate limiting).
+- Several projects sharing one forge token (shared rate limiting).
 - `[open_prs]` auto-sync with conflict resolvers on hosted forges.
 
 ## Planned

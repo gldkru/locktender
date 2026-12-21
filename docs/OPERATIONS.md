@@ -146,6 +146,42 @@ enforce_cgroup = true
 
 With `enforce_cgroup = true`, `LocalSlotRunner` wraps each slot in `systemd-run --user --scope` (`CPUQuota`, `MemoryHigh`, `MemoryMax`), reads `memory.current` / `memory.peak`, and kills detached children (e.g. Playwright/Chromium) via `cgroup.kill`. If you run several separate daemons on one host, give them disjoint `batch_slots` IDs (e.g. `[0, 1]` and `[10, 11]`) so slot-derived ports and databases never collide.
 
+### Several projects on one host
+
+One daemon runs any number of projects. Start it with a **host config**: a file without `[repo]` that lists project files.
+
+```toml
+# /etc/locktender/locktender.toml
+include_configs = [
+  "/srv/app/.locktender/locktender.toml",   # a project file
+  "/etc/locktender/projects.d",             # or a directory: every *.toml in it, by name
+]
+
+[webhooks]   # optional, host-wide
+enabled = false
+```
+
+- Each project file is a complete config (`[repo]`, `[storage]`, `[queue]`, `[runner]`, ...) with its own `root_dir` and disjoint slot IDs (`[0, 1]` + `2`, `[10, 11]` + `12`, ...). `include_configs` and `[webhooks]` belong to the host config only. A project file may live in the project's own repository, so queue settings change through the queue.
+- A host with no projects is valid: the daemon starts and waits.
+- The project set is live, no restart needed:
+  - **added file**: the project comes online on the next tick;
+  - **removed file**: the project drains (its running batch still lands), then is released. Its `root_dir` keeps the queue and `state.db`, so adding it back resumes;
+  - **changed file**: queue, flaky, resource, telemetry and plugin settings apply at once; a change to `[repo]`, `[storage]` or `[runner]` (other than `[runner.resources]` tuning) drains that project and rebuilds it.
+- A project waits while another one, running or draining, still holds its `root_dir` or slot IDs.
+- Errors stay per project: a broken or colliding file is logged and skipped, a running project keeps its last valid config, the other projects are unaffected. `check-config` lists every error and exits non-zero, so an in-place upgrade also waits until the file is fixed.
+- `[webhooks] bind` and `enabled` take effect on restart; `debounce_ms` applies live.
+- CPU and RAM are shared: admission of each project counts the slots the others are running, an idle project's capacity is borrowed by busy ones, waiting queues are served P0 first, then round-robin.
+
+CLI commands take the host config plus `--repo` (`owner/name`, or a unique `name`; optional when the host runs one project):
+
+```bash
+locktender enqueue --config /etc/locktender/locktender.toml --repo acme/app --branch feature/x
+locktender status  --config /etc/locktender/locktender.toml --repo acme/app --json
+locktender top     --config /etc/locktender/locktender.toml   # all projects
+```
+
+For hard per-project quotas instead of sharing, run one daemon per project (FAQ 1).
+
 ## 8. In-Place Upgrades
 
 From a source checkout on your workstation:

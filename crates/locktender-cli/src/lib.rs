@@ -1,10 +1,12 @@
 pub mod broker;
 pub mod config;
 pub mod engine;
+#[cfg(test)]
+mod test_support;
 pub use locktender_flaky as flaky;
 pub mod git_forge;
-pub use locktender_resources as resources;
 pub use locktender_core::scopes;
+pub use locktender_resources as resources;
 pub mod sim;
 pub mod store;
 pub use locktender_tui as telemetry;
@@ -16,7 +18,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use config::{AppConfig, ConfigFinding};
+use config::{AppConfig, ConfigFinding, DaemonConfig, load_project};
 use flaky::{
     DefangVerdict, FlakyConfig, FlakySummaryView, LanguageRegistry, evaluate_defang_check,
     extract_audit_with_config, extract_audit_with_registry,
@@ -57,6 +59,9 @@ enum Commands {
     ExplainScope {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         /// Comma-separated relative file paths (e.g. `apps/web/a.tsx,e2e/login.spec.ts`).
         #[arg(long)]
         files: String,
@@ -73,6 +78,9 @@ enum Commands {
     Enqueue {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         branch: Option<String>,
         #[arg(long)]
@@ -87,6 +95,9 @@ enum Commands {
     Dequeue {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         branch: String,
     },
@@ -94,6 +105,9 @@ enum Commands {
     Status {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -129,6 +143,9 @@ enum Commands {
         /// Optional `locktender.toml` path to load `[flaky] custom_failure_prefixes`.
         #[arg(short, long)]
         config: Option<PathBuf>,
+        /// Project of a host `--config` (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
     },
     /// Inspect or ping configured `[[plugins]]` (`RFC 0008`).
     Plugins {
@@ -144,6 +161,9 @@ enum Commands {
     Advise {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long, default_value_t = false)]
         json: bool,
         #[arg(long, default_value_t = false)]
@@ -182,6 +202,9 @@ enum FlakyCommands {
     List {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -189,6 +212,9 @@ enum FlakyCommands {
     Quarantine {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         test: String,
         #[arg(long)]
@@ -202,6 +228,9 @@ enum FlakyCommands {
     Resolve {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         test: String,
     },
@@ -227,11 +256,17 @@ enum PluginCommands {
     List {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
     },
     /// Emit a test `plugin.ping` event envelope to all subscribed async plugins.
     Ping {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long, default_value = "[locktender:ping] Locktender plugin bus online")]
         subject: String,
         #[arg(long, default_value = "Locktender plugin bus health check succeeded.")]
@@ -243,6 +278,9 @@ enum PluginCommands {
     Test {
         #[arg(short, long, default_value = "locktender.example.toml")]
         config: PathBuf,
+        /// Project of a host config (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         /// Configured `[[plugins]] name` to invoke.
         #[arg(long)]
         name: String,
@@ -281,6 +319,9 @@ enum LanguageCommands {
     List {
         #[arg(short, long)]
         config: Option<PathBuf>,
+        /// Project of a host `--config` (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -292,6 +333,9 @@ enum LanguageCommands {
         junit: Option<PathBuf>,
         #[arg(short, long)]
         config: Option<PathBuf>,
+        /// Project of a host `--config` (`owner/name`); optional when the host runs one project.
+        #[arg(long)]
+        repo: Option<String>,
     },
 }
 
@@ -320,118 +364,35 @@ pub async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::CheckConfig { config } => {
-            let cfg = AppConfig::from_file(&config)?;
-            let all_repos = cfg.expand_repo_configs(&config)?;
-            let queue_cfg = cfg.to_queue_config();
-            let (_, scope_warnings) = validate_scopes_config(&cfg.scopes);
-            let engine = GitEngine::new(
-                cfg.storage.root_dir.join("bare.git"),
-                cfg.storage.root_dir.join("slots"),
-            );
-            println!(
-                "Config OK: forge={} repo={}/{} (managed_repos={}) target={} strategy={} backend={} bare={} max_batch={} batch_slots={:?} fast_slot={:?} elastic_resources={} (max_batch_slots={}) scopes={} plugins={} webhooks={}",
-                cfg.repo.forge,
-                cfg.repo.owner,
-                cfg.repo.name,
-                all_repos.len(),
-                cfg.repo.target_branch,
-                cfg.queue.merge_strategy.as_str(),
-                cfg.runner.backend,
-                engine.bare_dir().display(),
-                queue_cfg.max_batch_size,
-                queue_cfg.batch_slots,
-                queue_cfg.fast_slot,
-                cfg.runner.resources.enabled,
-                cfg.runner.resources.max_batch_slots,
-                cfg.scopes.len(),
-                cfg.plugins.len(),
-                cfg.webhooks.enabled,
-            );
-            if all_repos.len() > 1 {
-                for peer in all_repos.iter().skip(1) {
-                    println!(
-                        "  broker_repo `{}/{}`: forge={} root={} batch_slots={:?} fast_slot={:?}",
-                        peer.repo.owner,
-                        peer.repo.name,
-                        peer.repo.forge,
-                        peer.storage.root_dir.display(),
-                        peer.runner.batch_slots,
-                        peer.runner.fast_slot,
-                    );
+            let root = DaemonConfig::load(&config)?;
+            let loaded = root.load_projects();
+            if let DaemonConfig::Host { host, .. } = &root {
+                println!(
+                    "Host config OK: projects={} webhooks={}",
+                    loaded.projects.len(),
+                    host.webhooks.enabled
+                );
+            }
+            let mut failed: Vec<String> = Vec::new();
+            for err in &loaded.errors {
+                println!("  [error] {err}");
+                failed.push(err.path.display().to_string());
+            }
+            for cfg in &loaded.projects {
+                if !check_project_config(cfg) {
+                    failed.push(cfg.slug());
                 }
             }
-            if cfg.repo.forge.eq_ignore_ascii_case("external") {
-                println!(
-                    "  external_forge: list_prs_cmd={:?} reject_pr_cmd={:?} fetch_refspecs={:?}",
-                    cfg.repo.external_forge.list_prs_cmd,
-                    cfg.repo.external_forge.reject_pr_cmd,
-                    cfg.repo.external_forge.fetch_refspecs,
-                );
-            }
-            if cfg.runner.backend == "docker_slots" {
-                println!(
-                    "  docker: image={:?} bin={:?} workdir={:?} cache_mount={:?} shm_size={:?}",
-                    cfg.runner.docker.image,
-                    cfg.runner.docker.docker_bin,
-                    cfg.runner.docker.workdir,
-                    cfg.runner.docker.cache_mount,
-                    cfg.runner.docker.shm_size,
-                );
-            } else if cfg.runner.backend == "external_ci" {
-                println!(
-                    "  external_ci: start_cmd={:?} poll_cmd={:?} push_staging_ref={:?} poll_interval={}s",
-                    cfg.runner.external.start_cmd,
-                    cfg.runner.external.poll_cmd,
-                    cfg.runner.external.push_staging_ref,
-                    cfg.runner.external.poll_interval_secs,
-                );
-            }
-            for (name, sc) in &cfg.scopes {
-                let req = sc.to_profile_req(&cfg.runner.resources.full);
-                let cmd_label = sc.cmd.as_deref().unwrap_or(&cfg.runner.full_cmd);
-                println!(
-                    "  scope `{name}`: paths={:?} cmd={:?} quota={}c/{:.1} GiB",
-                    sc.paths, cmd_label, req.min_cores, req.min_ram_gb
-                );
-            }
-            for cr in &cfg.queue.conflict_resolvers {
-                println!(
-                    "  conflict_resolver `{}`: strategy={:?} paths={:?} cmd={:?} timeout={}s",
-                    cr.name, cr.strategy, cr.paths, cr.cmd, cr.timeout_secs
-                );
-            }
-            for p in &cfg.plugins {
-                println!(
-                    "  plugin `{}`: mode={:?} events={:?} timeout={}s",
-                    p.name, p.mode, p.events, p.timeout_secs
-                );
-            }
-            for warn in scope_warnings {
-                println!("  [warning] {warn}");
-            }
-            let mut isolation_errors = Vec::new();
-            for repo_cfg in &all_repos {
-                let repo = format!("{}/{}", repo_cfg.repo.owner, repo_cfg.repo.name);
-                if let Some(msg) = repo_cfg.tier2_experimental_finding() {
-                    println!("  [warning] {repo}: {msg}");
-                }
-                match repo_cfg.regenerate_isolation_finding() {
-                    Some(ConfigFinding::Warning(msg)) => println!("  [warning] {repo}: {msg}"),
-                    Some(ConfigFinding::Error(msg)) => {
-                        println!("  [error] {repo}: {msg}");
-                        isolation_errors.push(repo);
-                    }
-                    None => {}
-                }
-            }
-            if !isolation_errors.is_empty() {
-                bail!(
-                    "check-config found host-mode regenerate isolation errors in {isolation_errors:?}"
-                );
+            if !failed.is_empty() {
+                bail!("check-config found errors in {failed:?}");
             }
         }
-        Commands::ExplainScope { config, files } => {
-            let cfg = AppConfig::from_file(&config)?;
+        Commands::ExplainScope {
+            config,
+            repo,
+            files,
+        } => {
+            let cfg = load_project(&config, repo.as_deref())?;
             let file_set: std::collections::BTreeSet<String> = files
                 .split(',')
                 .map(|s| s.trim().trim_start_matches("./").to_owned())
@@ -483,12 +444,13 @@ pub async fn run() -> anyhow::Result<()> {
         }
         Commands::Enqueue {
             config,
+            repo,
             branch,
             pr,
             priority,
             author,
         } => {
-            let cfg = AppConfig::from_file(&config)?;
+            let cfg = load_project(&config, repo.as_deref())?;
             let store = SqliteStore::open(&cfg.storage.root_dir.join("state.db"))?;
             let prio: Priority = priority.into();
             let now = unix_now();
@@ -513,8 +475,12 @@ pub async fn run() -> anyhow::Result<()> {
                 }
             }
         }
-        Commands::Dequeue { config, branch } => {
-            let cfg = AppConfig::from_file(&config)?;
+        Commands::Dequeue {
+            config,
+            repo,
+            branch,
+        } => {
+            let cfg = load_project(&config, repo.as_deref())?;
             let store = SqliteStore::open(&cfg.storage.root_dir.join("state.db"))?;
             let removed = store.dequeue_branch(&branch)?;
             println!("Dequeue `{branch}`: removed={removed}");
@@ -526,8 +492,8 @@ pub async fn run() -> anyhow::Result<()> {
         } => {
             top::run_top_dashboard(&config, interval_ms, once).await?;
         }
-        Commands::Status { config, json } => {
-            let cfg = AppConfig::from_file(&config)?;
+        Commands::Status { config, repo, json } => {
+            let cfg = load_project(&config, repo.as_deref())?;
             let db_path = cfg.storage.root_dir.join("state.db");
             let logs_dir = cfg.storage.root_dir.join("logs");
             let git = GitEngine::new(
@@ -598,11 +564,8 @@ pub async fn run() -> anyhow::Result<()> {
             } else {
                 base_queue.batch_slots.len().max(1)
             };
-            let mut probe_slots = candidate_batch_slot_pool(
-                &base_queue.batch_slots,
-                base_queue.fast_slot,
-                max_pool,
-            );
+            let mut probe_slots =
+                candidate_batch_slot_pool(&base_queue.batch_slots, base_queue.fast_slot, max_pool);
             if let Some(fs) = base_queue.fast_slot
                 && !probe_slots.contains(&fs)
             {
@@ -814,8 +777,8 @@ pub async fn run() -> anyhow::Result<()> {
             );
         }
         Commands::Flaky { action } => match action {
-            FlakyCommands::List { config, json } => {
-                let cfg = AppConfig::from_file(&config)?;
+            FlakyCommands::List { config, repo, json } => {
+                let cfg = load_project(&config, repo.as_deref())?;
                 let store = SqliteStore::open(&cfg.storage.root_dir.join("state.db"))?;
                 let now = unix_now();
                 let _ = store.expire_and_list_active_quarantined(now)?;
@@ -868,12 +831,13 @@ pub async fn run() -> anyhow::Result<()> {
             }
             FlakyCommands::Quarantine {
                 config,
+                repo,
                 test,
                 ttl_hours,
                 reason,
                 notify_plugins,
             } => {
-                let cfg = AppConfig::from_file(&config)?;
+                let cfg = load_project(&config, repo.as_deref())?;
                 let store = SqliteStore::open(&cfg.storage.root_dir.join("state.db"))?;
                 let now = unix_now();
                 let ttl = ttl_hours.unwrap_or(cfg.flaky.quarantine_ttl_hours);
@@ -920,8 +884,8 @@ pub async fn run() -> anyhow::Result<()> {
                     }
                 }
             }
-            FlakyCommands::Resolve { config, test } => {
-                let cfg = AppConfig::from_file(&config)?;
+            FlakyCommands::Resolve { config, repo, test } => {
+                let cfg = load_project(&config, repo.as_deref())?;
                 let store = SqliteStore::open(&cfg.storage.root_dir.join("state.db"))?;
                 let changed = store.resolve_flaky_test(&test, "manual_resolved", unix_now())?;
                 println!("Resolved `{test}`: updated={changed}");
@@ -933,6 +897,7 @@ pub async fn run() -> anyhow::Result<()> {
             log,
             base_sha,
             config,
+            repo,
         } => {
             if exit_code == 0 {
                 return Ok(());
@@ -950,7 +915,10 @@ pub async fn run() -> anyhow::Result<()> {
                 .as_ref()
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .unwrap_or_default();
-            let audit = match config.as_ref().and_then(|p| AppConfig::from_file(p).ok()) {
+            let audit = match config
+                .as_ref()
+                .and_then(|p| load_project(p, repo.as_deref()).ok())
+            {
                 // Same registry the daemon builds, so `[telemetry]` stage prefixes/aliases apply.
                 Some(cfg) => {
                     let registry = LanguageRegistry::from_config(
@@ -998,8 +966,12 @@ pub async fn run() -> anyhow::Result<()> {
                 }
             }
 
-            match evaluate_defang_check(exit_code, &audit.failed_tests, &quarantined, &changed_files)
-            {
+            match evaluate_defang_check(
+                exit_code,
+                &audit.failed_tests,
+                &quarantined,
+                &changed_files,
+            ) {
                 DefangVerdict::Pass => {}
                 DefangVerdict::Defanged { hits } => {
                     for hit in hits {
@@ -1018,8 +990,8 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
         Commands::Plugins { action } => match action {
-            PluginCommands::List { config } => {
-                let cfg = AppConfig::from_file(&config)?;
+            PluginCommands::List { config, repo } => {
+                let cfg = load_project(&config, repo.as_deref())?;
                 println!("=== locktender active plugins ({}) ===", cfg.plugins.len());
                 for p in &cfg.plugins {
                     let driver = if let Some(ref c) = p.cmd {
@@ -1046,10 +1018,11 @@ pub async fn run() -> anyhow::Result<()> {
             }
             PluginCommands::Ping {
                 config,
+                repo,
                 subject,
                 body,
             } => {
-                let cfg = AppConfig::from_file(&config)?;
+                let cfg = load_project(&config, repo.as_deref())?;
                 let host = PluginHost::new(cfg.plugins.clone());
                 if host.is_empty() {
                     bail!("no `[[plugins]]` configured in {}", config.display());
@@ -1076,12 +1049,13 @@ pub async fn run() -> anyhow::Result<()> {
             }
             PluginCommands::Test {
                 config,
+                repo,
                 name,
                 event,
                 payload,
                 json,
             } => {
-                let cfg = AppConfig::from_file(&config)?;
+                let cfg = load_project(&config, repo.as_deref())?;
                 let Some(spec) = cfg.plugins.iter().find(|p| p.name == name) else {
                     let avail: Vec<&str> = cfg.plugins.iter().map(|p| p.name.as_str()).collect();
                     bail!(
@@ -1093,8 +1067,9 @@ pub async fn run() -> anyhow::Result<()> {
                 let envelope = if let Some(ref path) = payload {
                     let raw = std::fs::read_to_string(path)
                         .with_context(|| format!("failed to read payload {}", path.display()))?;
-                    serde_json::from_str::<PluginEventEnvelope>(&raw)
-                        .with_context(|| format!("invalid PluginEventEnvelope JSON in {}", path.display()))?
+                    serde_json::from_str::<PluginEventEnvelope>(&raw).with_context(|| {
+                        format!("invalid PluginEventEnvelope JSON in {}", path.display())
+                    })?
                 } else {
                     let effective_event = if spec.mode == PluginMode::PolicyGate && event == "plugin.ping" {
                         "pre_land"
@@ -1236,10 +1211,10 @@ pub async fn run() -> anyhow::Result<()> {
             }
         },
         Commands::Languages { action } => match action {
-            LanguageCommands::List { config, json } => {
+            LanguageCommands::List { config, repo, json } => {
                 let flaky_cfg = config
                     .as_ref()
-                    .and_then(|p| AppConfig::from_file(p).ok())
+                    .and_then(|p| load_project(p, repo.as_deref()).ok())
                     .map(|c| c.flaky)
                     .unwrap_or_else(FlakyConfig::default);
                 let reg = LanguageRegistry::from_config(
@@ -1269,10 +1244,15 @@ pub async fn run() -> anyhow::Result<()> {
                     "\nTip: Any language writing JUnit XML to `$LOCKTENDER_JUNIT_PATH` works automatically.\n     To add a custom stdout-only language without recompiling Rust, drop `<lang>.toml` into `[flaky] languages_dir`."
                 );
             }
-            LanguageCommands::Parse { log, junit, config } => {
+            LanguageCommands::Parse {
+                log,
+                junit,
+                config,
+                repo,
+            } => {
                 let flaky_cfg = config
                     .as_ref()
-                    .and_then(|p| AppConfig::from_file(p).ok())
+                    .and_then(|p| load_project(p, repo.as_deref()).ok())
                     .map(|c| c.flaky)
                     .unwrap_or_else(FlakyConfig::default);
                 let reg = LanguageRegistry::from_config(
@@ -1301,10 +1281,11 @@ pub async fn run() -> anyhow::Result<()> {
         },
         Commands::Advise {
             config,
+            repo,
             json,
             notify_plugins,
         } => {
-            let cfg = AppConfig::from_file(&config)?;
+            let cfg = load_project(&config, repo.as_deref())?;
             let store = SqliteStore::open(&cfg.storage.root_dir.join("state.db"))?;
             let host_snap = sample_host_snapshot(&cfg.storage.root_dir);
             let calibrations = store.load_resource_calibrations()?;
@@ -1338,7 +1319,12 @@ pub async fn run() -> anyhow::Result<()> {
                     );
                     let body = advice
                         .iter()
-                        .map(|a| format!("- `{}`: {}\n```toml\n{}\n```", a.code, a.summary, a.recommended_toml))
+                        .map(|a| {
+                            format!(
+                                "- `{}`: {}\n```toml\n{}\n```",
+                                a.code, a.summary, a.recommended_toml
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("\n\n");
                     let env = PluginEventEnvelope {
@@ -1455,6 +1441,93 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Prints one project's `check-config` summary and findings; `false` on a blocking finding.
+fn check_project_config(cfg: &AppConfig) -> bool {
+    let queue_cfg = cfg.to_queue_config();
+    let (_, scope_warnings) = validate_scopes_config(&cfg.scopes);
+    let engine = GitEngine::new(
+        cfg.storage.root_dir.join("bare.git"),
+        cfg.storage.root_dir.join("slots"),
+    );
+    println!(
+        "Config OK: forge={} repo={} target={} strategy={} backend={} bare={} max_batch={} batch_slots={:?} fast_slot={:?} elastic_resources={} (max_batch_slots={}) scopes={} plugins={}",
+        cfg.repo.forge,
+        cfg.slug(),
+        cfg.repo.target_branch,
+        cfg.queue.merge_strategy.as_str(),
+        cfg.runner.backend,
+        engine.bare_dir().display(),
+        queue_cfg.max_batch_size,
+        queue_cfg.batch_slots,
+        queue_cfg.fast_slot,
+        cfg.runner.resources.enabled,
+        cfg.runner.resources.max_batch_slots,
+        cfg.scopes.len(),
+        cfg.plugins.len(),
+    );
+    if cfg.repo.forge.eq_ignore_ascii_case("external") {
+        println!(
+            "  external_forge: list_prs_cmd={:?} reject_pr_cmd={:?} fetch_refspecs={:?}",
+            cfg.repo.external_forge.list_prs_cmd,
+            cfg.repo.external_forge.reject_pr_cmd,
+            cfg.repo.external_forge.fetch_refspecs,
+        );
+    }
+    if cfg.runner.backend == "docker_slots" {
+        println!(
+            "  docker: image={:?} bin={:?} workdir={:?} cache_mount={:?} shm_size={:?}",
+            cfg.runner.docker.image,
+            cfg.runner.docker.docker_bin,
+            cfg.runner.docker.workdir,
+            cfg.runner.docker.cache_mount,
+            cfg.runner.docker.shm_size,
+        );
+    } else if cfg.runner.backend == "external_ci" {
+        println!(
+            "  external_ci: start_cmd={:?} poll_cmd={:?} push_staging_ref={:?} poll_interval={}s",
+            cfg.runner.external.start_cmd,
+            cfg.runner.external.poll_cmd,
+            cfg.runner.external.push_staging_ref,
+            cfg.runner.external.poll_interval_secs,
+        );
+    }
+    for (name, sc) in &cfg.scopes {
+        let req = sc.to_profile_req(&cfg.runner.resources.full);
+        let cmd_label = sc.cmd.as_deref().unwrap_or(&cfg.runner.full_cmd);
+        println!(
+            "  scope `{name}`: paths={:?} cmd={:?} quota={}c/{:.1} GiB",
+            sc.paths, cmd_label, req.min_cores, req.min_ram_gb
+        );
+    }
+    for cr in &cfg.queue.conflict_resolvers {
+        println!(
+            "  conflict_resolver `{}`: strategy={:?} paths={:?} cmd={:?} timeout={}s",
+            cr.name, cr.strategy, cr.paths, cr.cmd, cr.timeout_secs
+        );
+    }
+    for p in &cfg.plugins {
+        println!(
+            "  plugin `{}`: mode={:?} events={:?} timeout={}s",
+            p.name, p.mode, p.events, p.timeout_secs
+        );
+    }
+    for warn in scope_warnings {
+        println!("  [warning] {warn}");
+    }
+    if let Some(msg) = cfg.tier2_experimental_finding() {
+        println!("  [warning] {msg}");
+    }
+    match cfg.regenerate_isolation_finding() {
+        Some(ConfigFinding::Warning(msg)) => println!("  [warning] {msg}"),
+        Some(ConfigFinding::Error(msg)) => {
+            println!("  [error] {msg}");
+            return false;
+        }
+        None => {}
+    }
+    true
 }
 
 fn render_plugin_starter(slug: &str, lang: PluginInitLang, mode: PluginInitMode) -> String {

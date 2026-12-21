@@ -198,7 +198,7 @@ The script builds on the host, validates the new binary with `check-config`, and
 
 ## Several repositories on one host
 
-- **One daemon, several repos** (`[[repos]]` or `include_configs`): idle CPU/RAM is shared elastically across repos with P0-aware round-robin. Give every repo its own `root_dir` and disjoint slot IDs (`[0, 1]`, `[10, 11]`, ...). See [FAQ 10.3](../FAQ_AND_RECIPES.md#103-single-daemon-multi-repo-shared-broker-repos--include_configs--locktender-top).
+- **One daemon, several repos** (a host config with `include_configs`): idle CPU/RAM is shared elastically across repos with P0-aware round-robin, and repos are added or removed without a restart. Give every repo its own `root_dir` and disjoint slot IDs (`[0, 1]`, `[10, 11]`, ...). See [Operations](../OPERATIONS.md#several-projects-on-one-host).
 - **One daemon per repo with fixed quotas** (`locktender@<repo>.service` template + `enforce_cgroup`): hard isolation, restarting one repo never touches another. See [FAQ 1](../FAQ_AND_RECIPES.md#1-can-i-run-multiple-copies-of-locktender-on-one-server-for-different-repositories-with-fixed-resource-quotas).
 
 Several repos behind one forge token is Tier 2 (experimental).
