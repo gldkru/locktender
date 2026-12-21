@@ -56,7 +56,7 @@ Strict crate seams maximize parallel compilation (`~1.8s` incremental workspace 
 - **`crates/locktender-tui`** *(zero `tokio`/`reqwest`/`rusqlite`/`clap` dependencies — pure presentation & telemetry schemas)*
   `StatusJsonPayload` (`locktender status --json` schema + `[N/M]` live stage log parser), `BranchTicket` & `AuditCounters` DTOs, and the ANSI terminal dashboard renderer (`render_dashboard_snapshot`) powering `locktender top`.
 - **`crates/locktender-cli`** *(`locktender` and short alias `locktender` binaries)*
-  Configuration loader, SQLite WAL state/telemetry/flaky store, `GitBranchForge` (`forge = "git"`), `Orchestrator`, single-daemon `MultiRepoBroker` (`[[repos]]` + `include_configs`), operator/agent CLI (`locktender daemon`, `locktender top`, `locktender enqueue`, `locktender dequeue`, `locktender status [--json]`, `locktender flaky`, `locktender defang-check`, `locktender languages`, `locktender plugins`, `locktender explain-scope`, `locktender advise`), and local battle simulators (`locktender sim [--scopes]`).
+  Configuration loader, SQLite WAL state/telemetry/flaky store, `GitBranchForge` (`forge = "git"`), `Orchestrator`, single-daemon `MultiRepoBroker` (host config `include_configs`, live project set), operator/agent CLI (`locktender daemon`, `locktender top`, `locktender enqueue`, `locktender dequeue`, `locktender status [--json]`, `locktender flaky`, `locktender defang-check`, `locktender languages`, `locktender plugins`, `locktender explain-scope`, `locktender advise`), and local battle simulators (`locktender sim [--scopes]`).
 
 ## 5. Configuration Schema (`locktender.toml`)
 

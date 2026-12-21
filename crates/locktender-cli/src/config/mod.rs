@@ -1,5 +1,9 @@
 //! Locktender (`locktender`) configuration loader (`RFC 0001` Section 5).
 
+mod host;
+
+pub use host::{DaemonConfig, HostConfig, LoadedProjects, ProjectError, ProjectSet, load_project};
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -39,12 +43,6 @@ pub struct AppConfig {
     pub webhooks: WebhooksSection,
     #[serde(default)]
     pub plugins: Vec<PluginSpec>,
-    /// Optional additional per-repository TOML files managed together by a single shared-host broker (`locktender daemon`).
-    #[serde(default)]
-    pub include_configs: Vec<PathBuf>,
-    /// Optional inline additional repositories managed together by a single shared-host broker (`[[repos]]`).
-    #[serde(default)]
-    pub repos: Vec<AdditionalRepoSpec>,
 }
 
 fn default_webhook_debounce_ms() -> u64 {
@@ -109,38 +107,6 @@ impl Default for OpenPrsSection {
             commit_message: default_open_prs_commit_message(),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AdditionalRepoSpec {
-    pub forge: Option<String>,
-    pub owner: String,
-    pub name: String,
-    #[serde(default)]
-    pub target_branch: Option<String>,
-    pub remote_url: String,
-    pub root_dir: PathBuf,
-    pub batch_slots: Vec<SlotId>,
-    #[serde(default)]
-    pub fast_slot: Option<SlotId>,
-    #[serde(default)]
-    pub max_batch_slots: Option<usize>,
-    #[serde(default)]
-    pub full_cmd: Option<String>,
-    #[serde(default)]
-    pub fast_cmd: Option<String>,
-    #[serde(default)]
-    pub max_cores: Option<u32>,
-    #[serde(default)]
-    pub max_ram_gb: Option<f64>,
-    #[serde(default)]
-    pub min_cores: Option<u32>,
-    #[serde(default)]
-    pub min_ram_gb: Option<f64>,
-    #[serde(default)]
-    pub gitlab_api_base: Option<String>,
-    #[serde(default)]
-    pub gitlab_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -338,10 +304,39 @@ impl RemoteSlotSection {
     }
 }
 
+/// Top-level keys that only a host config may set.
+const HOST_ONLY_KEYS: [&str; 2] = ["include_configs", "webhooks"];
+
 impl AppConfig {
+    /// Loads a single-project config: the daemon root (`[repo]` at the top) or a project file.
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
+        Self::load(path, false)
+    }
+
+    /// Loads a project file included by a host config; host-only keys are rejected.
+    pub fn from_project_file(path: &Path) -> anyhow::Result<Self> {
+        Self::load(path, true)
+    }
+
+    fn load(path: &Path, host_project: bool) -> anyhow::Result<Self> {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read config {}", path.display()))?;
+        let table: toml::Table =
+            toml::from_str(&raw).with_context(|| format!("invalid TOML in {}", path.display()))?;
+        if table.contains_key("repos") {
+            bail!(
+                "`[[repos]]` in {} is no longer supported: list one file per project in a host config's `include_configs` (docs/OPERATIONS.md#several-projects-on-one-host)",
+                path.display()
+            );
+        }
+        for key in HOST_ONLY_KEYS {
+            if table.contains_key(key) && (host_project || key == "include_configs") {
+                bail!(
+                    "`{key}` in {} belongs to the host config (a file without `[repo]`), not to a project file (docs/OPERATIONS.md#several-projects-on-one-host)",
+                    path.display()
+                );
+            }
+        }
         let mut parsed: Self =
             toml::from_str(&raw).with_context(|| format!("invalid TOML in {}", path.display()))?;
         if !matches!(
@@ -569,16 +564,18 @@ impl AppConfig {
                 .collect::<String>()
                 .trim_matches('_')
                 .to_owned();
-            Some(locktender_git::RegenSandbox::Container(locktender_git::ContainerSandboxConfig {
-                bin: self.runner.docker.docker_bin.clone(),
-                image: self.runner.docker.image.clone(),
-                workdir: self.runner.docker.workdir.clone(),
-                namespace: if ns.is_empty() { "repo".into() } else { ns },
-                cache_mount: self.runner.docker.cache_mount.clone(),
-                network: self.runner.docker.network.clone(),
-                map_host_user: self.runner.docker.map_host_user,
-                extra_args: self.runner.docker.extra_args.clone(),
-            }))
+            Some(locktender_git::RegenSandbox::Container(
+                locktender_git::ContainerSandboxConfig {
+                    bin: self.runner.docker.docker_bin.clone(),
+                    image: self.runner.docker.image.clone(),
+                    workdir: self.runner.docker.workdir.clone(),
+                    namespace: if ns.is_empty() { "repo".into() } else { ns },
+                    cache_mount: self.runner.docker.cache_mount.clone(),
+                    network: self.runner.docker.network.clone(),
+                    map_host_user: self.runner.docker.map_host_user,
+                    extra_args: self.runner.docker.extra_args.clone(),
+                },
+            ))
         } else {
             None
         };
@@ -658,106 +655,42 @@ impl AppConfig {
         })
     }
 
-    /// Expands a single-repo or multi-repo broker configuration (`[repo]` + `[[repos]]` + `include_configs`)
-    /// into validated per-repository `AppConfig` instances, enforcing disjoint `root_dir`s and `SlotId`s.
-    pub fn expand_repo_configs(&self, config_file_path: &Path) -> anyhow::Result<Vec<Self>> {
-        let base_dir = config_file_path.parent().unwrap_or_else(|| Path::new("."));
-        let mut out = vec![self.clone()];
+    /// `owner/name`, the project's identity in logs and `--repo`.
+    pub fn slug(&self) -> String {
+        format!("{}/{}", self.repo.owner, self.repo.name)
+    }
 
-        for inc in &self.include_configs {
-            let resolved = if inc.is_absolute() {
-                inc.clone()
-            } else {
-                base_dir.join(inc)
-            };
-            let peer = Self::from_file(&resolved)?;
-            out.push(peer);
+    /// Every `LOCKTENDER_SLOT_ID` this project may use, including the elastic `max_batch_slots` pool.
+    pub fn claimed_slots(&self) -> Vec<SlotId> {
+        let mut slots = if self.runner.resources.enabled {
+            candidate_batch_slot_pool(
+                &self.runner.batch_slots,
+                self.runner.fast_slot,
+                self.runner.resources.max_batch_slots,
+            )
+        } else {
+            self.runner.batch_slots.clone()
+        };
+        if let Some(fs) = self.runner.fast_slot
+            && !slots.contains(&fs)
+        {
+            slots.push(fs);
         }
+        slots
+    }
 
-        for extra in &self.repos {
-            let mut derived = self.clone();
-            derived.include_configs.clear();
-            derived.repos.clear();
-            if let Some(ref fg) = extra.forge {
-                derived.repo.forge = fg.clone();
-            }
-            derived.repo.owner = extra.owner.clone();
-            derived.repo.name = extra.name.clone();
-            if let Some(ref tb) = extra.target_branch {
-                derived.repo.target_branch = tb.clone();
-            }
-            derived.repo.remote_url = extra.remote_url.clone();
-            if extra.gitlab_api_base.is_some() {
-                derived.repo.gitlab_api_base = extra.gitlab_api_base.clone();
-            }
-            if extra.gitlab_project_id.is_some() {
-                derived.repo.gitlab_project_id = extra.gitlab_project_id.clone();
-            }
-            derived.storage.root_dir = extra.root_dir.clone();
-            derived.runner.batch_slots = extra.batch_slots.clone();
-            derived.runner.fast_slot = extra.fast_slot;
-            if let Some(mbs) = extra.max_batch_slots {
-                derived.runner.resources.max_batch_slots = mbs;
-            }
-            if let Some(ref fc) = extra.full_cmd {
-                derived.runner.full_cmd = fc.clone();
-            }
-            if let Some(ref qfc) = extra.fast_cmd {
-                derived.runner.fast_cmd = qfc.clone();
-            }
-            if extra.max_cores.is_some() {
-                derived.runner.resources.max_cores = extra.max_cores;
-            }
-            if extra.max_ram_gb.is_some() {
-                derived.runner.resources.max_ram_gb = extra.max_ram_gb;
-            }
-            if let Some(mc) = extra.min_cores {
-                derived.runner.resources.full.min_cores = mc;
-            }
-            if let Some(mr) = extra.min_ram_gb {
-                derived.runner.resources.full.min_ram_gb = mr;
-            }
-            derived.scopes.clear();
-            derived.runner.resources.scope_profiles.clear();
-            out.push(derived);
-        }
-
-        if out.len() > 1 {
-            let mut seen_roots = BTreeMap::new();
-            let mut seen_slots = BTreeMap::new();
-            for cfg in &out {
-                let slug = format!("{}/{}", cfg.repo.owner, cfg.repo.name);
-                if let Some(prev) = seen_roots.insert(cfg.storage.root_dir.clone(), slug.clone()) {
-                    bail!(
-                        "multi-repo broker collision: `{slug}` and `{prev}` share the same `root_dir = {}`",
-                        cfg.storage.root_dir.display()
-                    );
-                }
-                let mut repo_slots = if cfg.runner.resources.enabled {
-                    candidate_batch_slot_pool(
-                        &cfg.runner.batch_slots,
-                        cfg.runner.fast_slot,
-                        cfg.runner.resources.max_batch_slots,
-                    )
-                } else {
-                    cfg.runner.batch_slots.clone()
-                };
-                if let Some(fs) = cfg.runner.fast_slot
-                    && !repo_slots.contains(&fs)
-                {
-                    repo_slots.push(fs);
-                }
-                for s in repo_slots {
-                    if let Some(prev) = seen_slots.insert(s, slug.clone()) {
-                        bail!(
-                            "multi-repo broker collision: `{slug}` and `{prev}` both claim `LOCKTENDER_SLOT_ID = {s}` (including elastic `max_batch_slots`; assign disjoint slot ranges such as `[0]` and `[10]`)"
-                        );
-                    }
-                }
-            }
-        }
-
-        Ok(out)
+    /// Settings a running project cannot pick up live (`[repo]`, `[storage]`, `[runner]` except
+    /// `[runner.resources]` tuning, and the slot pool): a change means drain and rebuild.
+    pub fn restart_key(&self) -> String {
+        let mut runner = self.runner.clone();
+        runner.resources = ResourcesConfig::default();
+        serde_json::json!({
+            "repo": self.repo,
+            "storage": self.storage,
+            "runner": runner,
+            "slots": self.claimed_slots(),
+        })
+        .to_string()
     }
 }
 
@@ -1002,7 +935,13 @@ timeout_mins = 30
 
         // 1. Pure domain & presentation crates (`locktender-core`, `locktender-flaky`, `locktender-resources`, `locktender-git`, `locktender-tui`)
         //    must NEVER depend on network/DB/async/adapter crates or contain vendor/project literals.
-        let pure_crates = ["locktender-core", "locktender-flaky", "locktender-resources", "locktender-git", "locktender-tui"];
+        let pure_crates = [
+            "locktender-core",
+            "locktender-flaky",
+            "locktender-resources",
+            "locktender-git",
+            "locktender-tui",
+        ];
         let forbidden_deps = [
             "reqwest", "rustls", "rusqlite", "tokio", "clap", "locktender-forge", "locktender-runner", "locktender-cli",
         ];
