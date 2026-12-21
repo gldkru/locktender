@@ -2,6 +2,16 @@
 
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org/); before 1.0, minor versions may break configuration.
 
+## [0.2.0] - 2026-12-21
+
+Breaking: multi-repository setups move to a host config.
+
+- **Host config:** a root config without `[repo]` lists project files (or directories of them) in `include_configs` and holds the host-wide `[webhooks]`. It may list no projects at all.
+- **Live project set:** adding, removing or editing a project file no longer needs a daemon restart. A removed project drains (its running batch lands) before it is released; a change to `[repo]`, `[storage]` or `[runner]` drains and rebuilds just that project; other projects are not interrupted.
+- **Per-project errors:** a broken or colliding project file is reported and skipped, a running project keeps its last valid config, and the daemon keeps running the rest. `check-config` reports every project.
+- **CLI:** `enqueue`, `dequeue`, `status`, `flaky`, `plugins`, `advise`, `explain-scope`, `defang-check` and `languages` accept a host config with `--repo <owner/name>`.
+- **Removed:** inline `[[repos]]`, and `include_configs` inside a project config. Migration: move the root's `[repo]` config into its own file, then create a host config with `include_configs` listing it and the former includes; move `[webhooks]` to the host config.
+
 ## [0.1.1] - 2026-12-18
 
 - Linux release binaries are statically linked (musl) for x86_64 and ARM64 and run on any distribution; 0.1.0 Linux binaries required glibc 2.39.
