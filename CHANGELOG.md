@@ -4,6 +4,8 @@ All notable changes are documented here. The project follows [Semantic Versionin
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
 - **Upgrades without a pause:** with `backend = "local_slots"` a new binary takes over within seconds while tests keep running. Before, the whole daemon waited for the running batches and started nothing new. Docker, SSH and external CI runs are still waited for.
 - **Crashes:** a restarted daemon continues local runs that are still alive and uses results of those that finished meanwhile. Under systemd this requires `KillMode=process` ([RFC 0009](docs/rfc/0009-slot-supervisors.md)).
 - An upgrade keeps the daemon's pid and environment; a changed `EnvironmentFile=` needs `systemctl restart`.
