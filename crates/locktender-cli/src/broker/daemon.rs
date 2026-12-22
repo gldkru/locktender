@@ -46,7 +46,11 @@ pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Re
     let mut projects = ProjectSet::default();
     let mut broker = MultiRepoBroker::with_github_api_base(github_api_base);
     refresh_projects(&root, &mut projects, &mut broker);
-    if shutdown.guard(broker.reconcile(Instant::now())).await.is_none() {
+    if shutdown
+        .guard(broker.reconcile(Instant::now()))
+        .await
+        .is_none()
+    {
         return Ok(shut_down(&broker).await);
     }
 

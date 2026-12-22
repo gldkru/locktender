@@ -473,8 +473,13 @@ pub async fn run() -> anyhow::Result<()> {
 
             match (branch, pr) {
                 (Some(br), None) => {
-                    let ticket_id =
-                        store.enqueue_branch_at(&br, prio, author.as_deref(), head.as_ref(), now)?;
+                    let ticket_id = store.enqueue_branch_at(
+                        &br,
+                        prio,
+                        author.as_deref(),
+                        head.as_ref(),
+                        now,
+                    )?;
                     println!(
                         "Enqueued branch `{br}` as ticket #{ticket_id} (priority={prio:?}, author={:?})",
                         author
@@ -482,12 +487,12 @@ pub async fn run() -> anyhow::Result<()> {
                 }
                 (None, Some(pr_num)) => {
                     store.set_priority_override(pr_num, prio, now)?;
-                    println!(
-                        "Recorded priority override in state.db: PR #{pr_num} -> {prio:?}"
-                    );
+                    println!("Recorded priority override in state.db: PR #{pr_num} -> {prio:?}");
                 }
                 _ => {
-                    bail!("specify exactly one of `--branch <name>` (for `forge = \"git\"`) or `--pr <number>` (for `forge = \"github\"` / `\"gitlab\"`)");
+                    bail!(
+                        "specify exactly one of `--branch <name>` (for `forge = \"git\"`) or `--pr <number>` (for `forge = \"github\"` / `\"gitlab\"`)"
+                    );
                 }
             }
         }
@@ -531,7 +536,8 @@ pub async fn run() -> anyhow::Result<()> {
                     &empty_state,
                     &BTreeMap::new(),
                 );
-                let host_view = build_host_view(cfg.runner.resources.enabled, &host_snap, &admission);
+                let host_view =
+                    build_host_view(cfg.runner.resources.enabled, &host_snap, &admission);
                 if json {
                     println!(
                         "{}",
@@ -703,7 +709,10 @@ pub async fn run() -> anyhow::Result<()> {
                     println!("  [{}] {}: {}", a.severity, a.code, a.summary);
                 }
             }
-            if flaky_view.quarantined_count > 0 || flaky_view.observed_count > 0 || flaky_view.saved_retries > 0 {
+            if flaky_view.quarantined_count > 0
+                || flaky_view.observed_count > 0
+                || flaky_view.saved_retries > 0
+            {
                 println!(
                     "flaky_audit: quarantined={} observed={} saved_20m_retries={} active_quarantine={:?}",
                     flaky_view.quarantined_count,
@@ -872,7 +881,10 @@ pub async fn run() -> anyhow::Result<()> {
                             repo: format!("{}/{}", cfg.repo.owner, cfg.repo.name),
                             target_branch: cfg.repo.target_branch.clone(),
                             priority: "normal".into(),
-                            subject: format!("[locktender:quarantine] Manual quarantine: {}", rec.test_id),
+                            subject: format!(
+                                "[locktender:quarantine] Manual quarantine: {}",
+                                rec.test_id
+                            ),
                             markdown_body: format!(
                                 "Locktender test `{}` placed in quarantine for {}h (reason: {}).",
                                 rec.test_id, ttl, reason
@@ -896,7 +908,9 @@ pub async fn run() -> anyhow::Result<()> {
                         }
                         println!("Notified {acks} plugin(s) of quarantine.");
                     } else {
-                        println!("No plugins subscribed to `flaky.quarantined`; skipped notification.");
+                        println!(
+                            "No plugins subscribed to `flaky.quarantined`; skipped notification."
+                        );
                     }
                 }
             }
@@ -1056,12 +1070,17 @@ pub async fn run() -> anyhow::Result<()> {
                 };
                 let acks = host.emit_event(&env).await;
                 if acks == 0 {
-                    bail!("0 plugins acknowledged `plugin.ping` (ensure at least one plugin subscribes to `\"plugin.ping\"` or `\"*\"`)");
+                    bail!(
+                        "0 plugins acknowledged `plugin.ping` (ensure at least one plugin subscribes to `\"plugin.ping\"` or `\"*\"`)"
+                    );
                 }
                 println!("Plugin bus delivery OK: {acks} plugin(s) acknowledged `plugin.ping`.");
             }
             PluginCommands::Schema => {
-                println!("{}", serde_json::to_string_pretty(&plugin_envelope_json_schema())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&plugin_envelope_json_schema())?
+                );
             }
             PluginCommands::Test {
                 config,
@@ -1087,11 +1106,12 @@ pub async fn run() -> anyhow::Result<()> {
                         format!("invalid PluginEventEnvelope JSON in {}", path.display())
                     })?
                 } else {
-                    let effective_event = if spec.mode == PluginMode::PolicyGate && event == "plugin.ping" {
-                        "pre_land"
-                    } else {
-                        event.as_str()
-                    };
+                    let effective_event =
+                        if spec.mode == PluginMode::PolicyGate && event == "plugin.ping" {
+                            "pre_land"
+                        } else {
+                            event.as_str()
+                        };
                     sample_event_envelope(
                         effective_event,
                         &format!("{}/{}", cfg.repo.owner, cfg.repo.name),
@@ -1113,7 +1133,10 @@ pub async fn run() -> anyhow::Result<()> {
                         report.elapsed_ms
                     );
                     if let Some(ref v) = report.verdict {
-                        println!("  policy_gate verdict: allow={} reason={:?}", v.allow, v.reason);
+                        println!(
+                            "  policy_gate verdict: allow={} reason={:?}",
+                            v.allow, v.reason
+                        );
                     }
                     if !report.stdout.is_empty() {
                         println!("  stdout: {}", report.stdout);
@@ -1278,9 +1301,7 @@ pub async fn run() -> anyhow::Result<()> {
                 .map_err(|e| anyhow::anyhow!(e))?;
                 let log_text = std::fs::read_to_string(&log)
                     .with_context(|| format!("failed to read log {}", log.display()))?;
-                let junit_xml = junit
-                    .as_ref()
-                    .and_then(|p| std::fs::read_to_string(p).ok());
+                let junit_xml = junit.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
                 let matches = reg.explain_log_matches(&log_text);
                 let audit = extract_audit_with_registry(junit_xml.as_deref(), &log_text, &reg);
                 println!("=== locktender language log parse ({}) ===", log.display());
@@ -1322,7 +1343,10 @@ pub async fn run() -> anyhow::Result<()> {
                 );
             } else {
                 for a in &advice {
-                    println!("[{}] {}\n  {}\n{}\n", a.severity, a.code, a.summary, a.recommended_toml);
+                    println!(
+                        "[{}] {}\n  {}\n{}\n",
+                        a.severity, a.code, a.summary, a.recommended_toml
+                    );
                 }
             }
             if notify_plugins && !advice.is_empty() {
@@ -1376,18 +1400,33 @@ pub async fn run() -> anyhow::Result<()> {
                 );
                 let rep = run_scoped_monorepo_demo(slot_ms).await?;
                 println!("------------------------------------------------------------");
-                println!("TRUNK INVARIANT      : GREEN (0 broken commits across web / go-api / py-worker / shared)");
-                println!("CROSS-SCOPE ISOLATION: PASS  (0 cross-scope slot cancellations during `web` bisection)");
-                println!("BARRIER ESCALATION   : PASS  (cross-scope & `shared/` PRs auto-escalated to `global`)");
-                println!("JUNIT FLAKE AUDIT    : PASS  ({} proven Python flake audited via LOCKTENDER_JUNIT_PATH)", rep.proven_flakes_recorded);
+                println!(
+                    "TRUNK INVARIANT      : GREEN (0 broken commits across web / go-api / py-worker / shared)"
+                );
+                println!(
+                    "CROSS-SCOPE ISOLATION: PASS  (0 cross-scope slot cancellations during `web` bisection)"
+                );
+                println!(
+                    "BARRIER ESCALATION   : PASS  (cross-scope & `shared/` PRs auto-escalated to `global`)"
+                );
+                println!(
+                    "JUNIT FLAKE AUDIT    : PASS  ({} proven Python flake audited via LOCKTENDER_JUNIT_PATH)",
+                    rep.proven_flakes_recorded
+                );
                 println!("------------------------------------------------------------");
                 println!("Total Polyglot PRs   : {}", rep.total_prs);
                 println!(
                     "Landed cleanly       : {} (across {} atomic batch pushes)",
                     rep.landed_prs, rep.batches_landed
                 );
-                println!("Rejected (conflict)  : {} (`services/go-api/router.go`)", rep.rejected_conflicts);
-                println!("Rejected (broken CI) : {} (`web` #3 bisected + `global` #17 caught)", rep.rejected_broken);
+                println!(
+                    "Rejected (conflict)  : {} (`services/go-api/router.go`)",
+                    rep.rejected_conflicts
+                );
+                println!(
+                    "Rejected (broken CI) : {} (`web` #3 bisected + `global` #17 caught)",
+                    rep.rejected_broken
+                );
                 println!("Per-lane CI runs     : {:?}", rep.scope_runs_by_lane);
                 println!("Wall-clock demo time : {:.2?}", rep.wall_elapsed);
                 return Ok(());

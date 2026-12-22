@@ -154,7 +154,11 @@ impl DockerSlotRunner {
 
     /// Per-(slot, trust namespace) volume: untrusted (fork) CI never mounts the volume trusted CI reads.
     fn cache_volume_name(&self, slot: SlotId, namespace: CacheNamespace) -> String {
-        format!("locktender_cache_{}_{}_slot_{slot}", self.cfg.namespace, namespace.as_str())
+        format!(
+            "locktender_cache_{}_{}_slot_{slot}",
+            self.cfg.namespace,
+            namespace.as_str()
+        )
     }
 
     fn volume_warm_marker(&self, slot: SlotId, namespace: CacheNamespace) -> PathBuf {
@@ -297,7 +301,10 @@ async fn query_container_rss_mb(
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    let out = tokio::time::timeout(timeout, cmd.output()).await.ok()?.ok()?;
+    let out = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -320,7 +327,8 @@ impl CiBackend for DockerSlotRunner {
             let dir = git.prepare_slot_worktree_for_ci(slot_id, &sha, &preserve, namespace)?;
             let disk_warmth = git.inspect_slot_warmth(slot_id, &preserve);
             let warmth = if has_cache_volume {
-                if warm_marker.exists() || (!preserve.is_empty() && disk_warmth == SlotWarmth::Warm) {
+                if warm_marker.exists() || (!preserve.is_empty() && disk_warmth == SlotWarmth::Warm)
+                {
                     SlotWarmth::Warm
                 } else {
                     SlotWarmth::Cold
@@ -349,10 +357,13 @@ impl CiBackend for DockerSlotRunner {
         let container_name = self.container_name(spec.slot, my_run_id);
         force_remove_container(&self.cfg.docker_bin, &container_name).await;
 
-        let cmd_str = spec.cmd_override.clone().unwrap_or_else(|| match spec.profile {
-            RunProfile::Full => self.cfg.full_cmd.clone(),
-            RunProfile::Fast => self.cfg.fast_cmd.clone(),
-        });
+        let cmd_str = spec
+            .cmd_override
+            .clone()
+            .unwrap_or_else(|| match spec.profile {
+                RunProfile::Full => self.cfg.full_cmd.clone(),
+                RunProfile::Fast => self.cfg.fast_cmd.clone(),
+            });
         let profile_label = match spec.profile {
             RunProfile::Full => "full",
             RunProfile::Fast => "fast",
@@ -453,15 +464,24 @@ impl CiBackend for DockerSlotRunner {
             .arg("-e")
             .arg(format!("LOCKTENDER_BASE_SHA={}", spec.base_sha.as_str()))
             .arg("-e")
-            .arg(format!("LOCKTENDER_COMMIT_SHA={}", spec.commit_sha.as_str()))
+            .arg(format!(
+                "LOCKTENDER_COMMIT_SHA={}",
+                spec.commit_sha.as_str()
+            ))
             .arg("-e")
             .arg(format!("LOCKTENDER_ATTEMPT={}", spec.attempt))
             .arg("-e")
-            .arg(format!("LOCKTENDER_SLOT_WARMTH={}", effective_warmth.as_str()))
+            .arg(format!(
+                "LOCKTENDER_SLOT_WARMTH={}",
+                effective_warmth.as_str()
+            ))
             .arg("-e")
             .arg(format!("LOCKTENDER_JUNIT_PATH={container_junit_path}"))
             .arg("-e")
-            .arg(format!("LOCKTENDER_DOCKER_PROJECT=locktender_slot_{}", spec.slot))
+            .arg(format!(
+                "LOCKTENDER_DOCKER_PROJECT=locktender_slot_{}",
+                spec.slot
+            ))
             .arg("-e")
             .arg("LOCKTENDER_CGROUP_ENFORCED=1")
             .arg("-e")
@@ -478,7 +498,8 @@ impl CiBackend for DockerSlotRunner {
             cmd.arg("-e").arg(format!("LOCKTENDER_SLOT_CORES={cores}"));
         }
         if let Some(ram_mb) = spec.allocated_ram_mb {
-            cmd.arg("-e").arg(format!("LOCKTENDER_SLOT_RAM_MB={ram_mb}"));
+            cmd.arg("-e")
+                .arg(format!("LOCKTENDER_SLOT_RAM_MB={ram_mb}"));
         }
         if !spec.trusted {
             // Also overrides wrapper `ENV`s baked into the image.
@@ -824,7 +845,10 @@ mod tests {
 
         run_git(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(work.join("main.go"), "package main\n").unwrap();
         run_git(&work, &["add", "."]);
         run_git(&work, &["commit", "-m", "init"]);
@@ -938,7 +962,13 @@ mod tests {
         }
     }
 
-    fn full_spec(sha: &CommitSha, batch_id: BatchId, attempt: u32, trusted: bool, cmd: Option<&str>) -> SlotRunSpec {
+    fn full_spec(
+        sha: &CommitSha,
+        batch_id: BatchId,
+        attempt: u32,
+        trusted: bool,
+        cmd: Option<&str>,
+    ) -> SlotRunSpec {
         SlotRunSpec {
             slot: 0,
             batch_id,
@@ -956,7 +986,10 @@ mod tests {
         }
     }
 
-    async fn run_to_end(runner: &DockerSlotRunner, spec: SlotRunSpec) -> (bool, String, SlotRunMetrics) {
+    async fn run_to_end(
+        runner: &DockerSlotRunner,
+        spec: SlotRunSpec,
+    ) -> (bool, String, SlotRunMetrics) {
         let slot = spec.slot;
         runner.start_slot(spec).await.unwrap();
         loop {
@@ -991,20 +1024,39 @@ mod tests {
         );
         let (ok, log, m) = run_to_end(&runner, full_spec(&sha, 7, 0, false, Some(&plant))).await;
         assert!(ok && log.contains("PLANTED"), "{log}");
-        assert_eq!(m.junit_path, None, "a symlinked JUnit report must never be handed to the daemon");
+        assert_eq!(
+            m.junit_path, None,
+            "a symlinked JUnit report must never be handed to the daemon"
+        );
 
-        let (ok, log, _) = run_to_end(&runner, full_spec(&sha, 7, 1, false, Some("echo SECOND_ATTEMPT"))).await;
+        let (ok, log, _) = run_to_end(
+            &runner,
+            full_spec(&sha, 7, 1, false, Some("echo SECOND_ATTEMPT")),
+        )
+        .await;
         assert!(ok, "{log}");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL\n");
         let next_log = logs_dir.join("batch-7-slot-0-try-1.log");
-        assert!(!std::fs::symlink_metadata(&next_log).unwrap().file_type().is_symlink());
-        assert!(std::fs::read_to_string(&next_log).unwrap().contains("SECOND_ATTEMPT"));
+        assert!(
+            !std::fs::symlink_metadata(&next_log)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_to_string(&next_log)
+                .unwrap()
+                .contains("SECOND_ATTEMPT")
+        );
         let leftovers: Vec<_> = std::fs::read_dir(&logs_dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
             .collect();
-        assert!(leftovers.is_empty(), "per-run JUnit dirs must be removed after the run");
+        assert!(
+            leftovers.is_empty(),
+            "per-run JUnit dirs must be removed after the run"
+        );
     }
 
     #[tokio::test]
@@ -1018,19 +1070,38 @@ mod tests {
             std::env::set_var("LC_PF_R5_DOCKER_TEST", "C");
         }
         let mut cfg = runner_cfg(&fake, tmp.path().join("logs"), "true");
-        cfg.env_passthrough = vec!["LOCKTENDER_R5_DOCKER_TEST_NPM_TOKEN".into(), "LC_PF_R5_DOCKER_TEST".into()];
+        cfg.env_passthrough = vec![
+            "LOCKTENDER_R5_DOCKER_TEST_NPM_TOKEN".into(),
+            "LC_PF_R5_DOCKER_TEST".into(),
+        ];
         let runner = DockerSlotRunner::new(git, cfg);
 
-        assert!(run_to_end(&runner, full_spec(&sha, 1, 0, true, None)).await.0);
-        assert!(run_to_end(&runner, full_spec(&sha, 2, 0, false, None)).await.0);
+        assert!(
+            run_to_end(&runner, full_spec(&sha, 1, 0, true, None))
+                .await
+                .0
+        );
+        assert!(
+            run_to_end(&runner, full_spec(&sha, 2, 0, false, None))
+                .await
+                .0
+        );
         let runs: Vec<String> = std::fs::read_to_string(&fake.run_log)
             .unwrap()
             .lines()
             .map(str::to_owned)
             .collect();
         assert_eq!(runs.len(), 2);
-        assert!(runs[0].contains("-e LOCKTENDER_R5_DOCKER_TEST_NPM_TOKEN "), "{}", runs[0]);
-        assert!(!runs[1].contains("LOCKTENDER_R5_DOCKER_TEST_NPM_TOKEN"), "{}", runs[1]);
+        assert!(
+            runs[0].contains("-e LOCKTENDER_R5_DOCKER_TEST_NPM_TOKEN "),
+            "{}",
+            runs[0]
+        );
+        assert!(
+            !runs[1].contains("LOCKTENDER_R5_DOCKER_TEST_NPM_TOKEN"),
+            "{}",
+            runs[1]
+        );
         assert!(runs[1].contains("-e LC_PF_R5_DOCKER_TEST "), "{}", runs[1]);
     }
 
@@ -1104,7 +1175,11 @@ mod tests {
             }
         };
         assert_eq!(m1.warmth, SlotWarmth::Cold);
-        assert!(m1.junit_path.as_deref().is_some_and(|p| std::path::Path::new(p).exists()));
+        assert!(
+            m1.junit_path
+                .as_deref()
+                .is_some_and(|p| std::path::Path::new(p).exists())
+        );
 
         // 2. Second Full run: per-slot Docker cache volume is now Warm!
         let mut spec2 = spec1;
@@ -1112,7 +1187,9 @@ mod tests {
         runner.start_slot(spec2.clone()).await.unwrap();
         let m2 = loop {
             match runner.poll_slot(0).await.unwrap() {
-                SlotPollOutcome::Finished { passed, metrics, .. } => {
+                SlotPollOutcome::Finished {
+                    passed, metrics, ..
+                } => {
                     assert!(passed);
                     break metrics.unwrap();
                 }
@@ -1128,23 +1205,40 @@ mod tests {
         runner.start_slot(spec_fork).await.unwrap();
         let m_fork = loop {
             match runner.poll_slot(0).await.unwrap() {
-                SlotPollOutcome::Finished { passed, metrics, .. } => {
+                SlotPollOutcome::Finished {
+                    passed, metrics, ..
+                } => {
                     assert!(passed);
                     break metrics.unwrap();
                 }
                 _ => tokio::time::sleep(Duration::from_millis(20)).await,
             }
         };
-        assert_eq!(m_fork.warmth, SlotWarmth::Cold, "untrusted runs never reuse the trusted volume");
+        assert_eq!(
+            m_fork.warmth,
+            SlotWarmth::Cold,
+            "untrusted runs never reuse the trusted volume"
+        );
         let runs: Vec<String> = std::fs::read_to_string(&run_log)
             .unwrap()
             .lines()
             .map(str::to_owned)
             .collect();
         assert_eq!(runs.len(), 3);
-        assert!(runs[..2].iter().all(|r| r.contains("locktender_cache_my_go_repo_trusted_slot_0:/cache")));
-        assert!(runs[..2].iter().all(|r| !r.contains("untrusted")), "{runs:?}");
-        assert!(runs[2].contains("locktender_cache_my_go_repo_untrusted_slot_0:/cache"), "{}", runs[2]);
+        assert!(
+            runs[..2]
+                .iter()
+                .all(|r| r.contains("locktender_cache_my_go_repo_trusted_slot_0:/cache"))
+        );
+        assert!(
+            runs[..2].iter().all(|r| !r.contains("untrusted")),
+            "{runs:?}"
+        );
+        assert!(
+            runs[2].contains("locktender_cache_my_go_repo_untrusted_slot_0:/cache"),
+            "{}",
+            runs[2]
+        );
         assert!(!runs[2].contains("_trusted_slot_0"), "{}", runs[2]);
         assert!(runs[2].contains("-e RUSTC_WRAPPER= "), "{}", runs[2]);
         assert!(runs[2].contains("LOCKTENDER_TRUSTED=0"), "{}", runs[2]);

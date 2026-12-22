@@ -116,7 +116,9 @@ impl GitHubForge {
         let del_url = self.repo_url(&format!("/issues/{pr}/labels/{encoded}"));
         match self
             .limiter
-            .send("DELETE", &del_url, Replay::Safe, || self.client.delete(&del_url))
+            .send("DELETE", &del_url, Replay::Safe, || {
+                self.client.delete(&del_url)
+            })
             .await
         {
             Err(err) if is_rate_limited(&err) => Err(err),
@@ -335,7 +337,9 @@ impl Forge for GitHubForge {
         };
         let resp = self
             .limiter
-            .send("POST", &url, Replay::Safe, || self.client.post(&url).json(&body))
+            .send("POST", &url, Replay::Safe, || {
+                self.client.post(&url).json(&body)
+            })
             .await?;
 
         if !resp.status().is_success() {
@@ -592,7 +596,10 @@ mod tests {
                     ]"#
                 } else {
                     if idx == 2 {
-                        assert!(first_line.starts_with("DELETE /repos/acme/app/issues/7/labels/mq%3Ap0"));
+                        assert!(
+                            first_line
+                                .starts_with("DELETE /repos/acme/app/issues/7/labels/mq%3Ap0")
+                        );
                     }
                     "{}"
                 };
@@ -622,7 +629,12 @@ mod tests {
         assert_eq!(prs[0].priority, Priority::P0);
 
         forge
-            .set_gate_status(&"sha7".into(), "locktender/gate", GateStatus::Success, "Batch #1 passed")
+            .set_gate_status(
+                &"sha7".into(),
+                "locktender/gate",
+                GateStatus::Success,
+                "Batch #1 passed",
+            )
             .await
             .unwrap();
 
@@ -783,7 +795,12 @@ mod tests {
         let forge = forge_at(addr, labels);
         assert_eq!(forge.list_queued_prs().await.unwrap().len(), 1);
         forge
-            .reject_pr(7, &RejectionReason::MergeConflict { conflicting_files: vec![] })
+            .reject_pr(
+                7,
+                &RejectionReason::MergeConflict {
+                    conflicting_files: vec![],
+                },
+            )
             .await
             .unwrap();
         let seen = server.await.unwrap();
@@ -811,17 +828,31 @@ mod tests {
             .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(seen.len(), 2);
-        assert!(seen.iter().all(|l| l.starts_with("POST /repos/acme/app/statuses/sha1")));
+        assert!(
+            seen.iter()
+                .all(|l| l.starts_with("POST /repos/acme/app/statuses/sha1"))
+        );
     }
 
     #[tokio::test]
     async fn github_never_replays_throttled_comment() {
-        let (addr, server) =
-            scripted_server(vec![http("429 Too Many Requests", "Retry-After: 0\r\n", "{}")]).await;
+        let (addr, server) = scripted_server(vec![http(
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            "{}",
+        )])
+        .await;
         let forge = forge_at(addr, LabelMapping::default());
-        let err = forge.notify_open_pr_conflict(3, "conflict!").await.unwrap_err();
+        let err = forge
+            .notify_open_pr_conflict(3, "conflict!")
+            .await
+            .unwrap_err();
         assert!(is_rate_limited(&err), "{err}");
-        assert_eq!(server.await.unwrap().len(), 1, "comment must be posted at most once");
+        assert_eq!(
+            server.await.unwrap().len(),
+            1,
+            "comment must be posted at most once"
+        );
     }
 
     #[tokio::test]
@@ -900,7 +931,10 @@ mod tests {
         assert_eq!(forge.rate_limiter().poll_backoff(), None);
         forge.fetch_target_head("main").await.unwrap();
         let hint = forge.rate_limiter().poll_backoff().unwrap();
-        assert!((Duration::from_secs(90)..=Duration::from_secs(100)).contains(&hint), "{hint:?}");
+        assert!(
+            (Duration::from_secs(90)..=Duration::from_secs(100)).contains(&hint),
+            "{hint:?}"
+        );
         server.await.unwrap();
     }
 
@@ -947,7 +981,10 @@ mod tests {
 
         let queued = forge.list_queued_prs().await.unwrap();
         assert!(queued[0].is_fork, "deleted fork MUST have is_fork=true");
-        assert!(!queued[1].is_fork, "verified same-repo PR must have is_fork=false");
+        assert!(
+            !queued[1].is_fork,
+            "verified same-repo PR must have is_fork=false"
+        );
 
         server.await.unwrap();
     }

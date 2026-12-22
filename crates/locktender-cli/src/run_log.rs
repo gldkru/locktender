@@ -62,6 +62,10 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("run.log");
         std::fs::write(&path, b"\xff\xfe\ntest foo ... FAILED\n").unwrap();
-        assert!(read_run_log(&path).unwrap().ends_with("test foo ... FAILED\n"));
+        assert!(
+            read_run_log(&path)
+                .unwrap()
+                .ends_with("test foo ... FAILED\n")
+        );
     }
 }

@@ -9,13 +9,15 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use locktender_core::{CandidatePr, CommitSha, MergeStrategy, Priority, PrNumber, RejectionReason};
+use locktender_core::{CandidatePr, CommitSha, MergeStrategy, PrNumber, Priority, RejectionReason};
 use locktender_git::GitEngine;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::{AdapterError, Forge, GateStatus, LabelMapping, OpenPrBranch, format_rejection_comment};
+use crate::{
+    AdapterError, Forge, GateStatus, LabelMapping, OpenPrBranch, format_rejection_comment,
+};
 
 #[derive(Debug, Clone)]
 pub struct ExternalForgeConfig {
@@ -121,9 +123,9 @@ impl ExternalForge {
         cmd.process_group(0);
         cmd.kill_on_drop(true);
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AdapterError::Forge(format!("external_forge `{cmd_str}` spawn failed: {e}")))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AdapterError::Forge(format!("external_forge `{cmd_str}` spawn failed: {e}"))
+        })?;
         let pgid = child.id();
         if let (Some(bytes), Some(mut stdin)) = (stdin_json, child.stdin.take()) {
             let _ = stdin.write_all(bytes).await;
@@ -174,9 +176,8 @@ impl Forge for ExternalForge {
         if raw.is_empty() {
             return Ok(Vec::new());
         }
-        let items: Vec<ExternalPrJson> = serde_json::from_str(&raw).map_err(|e| {
-            AdapterError::Forge(format!("invalid JSON from `list_prs_cmd`: {e}"))
-        })?;
+        let items: Vec<ExternalPrJson> = serde_json::from_str(&raw)
+            .map_err(|e| AdapterError::Forge(format!("invalid JSON from `list_prs_cmd`: {e}")))?;
 
         let known_queue_labels = self.cfg.labels.queue_labels();
         let mut label_cache = BTreeMap::new();
@@ -268,7 +269,9 @@ impl Forge for ExternalForge {
             markdown_comment: &markdown_comment,
         })
         .unwrap_or_default();
-        let _ = self.run_hook(&self.cfg.reject_pr_cmd, Some(&payload)).await?;
+        let _ = self
+            .run_hook(&self.cfg.reject_pr_cmd, Some(&payload))
+            .await?;
         Ok(())
     }
 
@@ -373,7 +376,10 @@ mod tests {
 
         run_git(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(work.join("Gemfile"), "source 'https://rubygems.org'\n").unwrap();
         run_git(&work, &["add", "."]);
         run_git(&work, &["commit", "-m", "init"]);

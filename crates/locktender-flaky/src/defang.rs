@@ -70,9 +70,7 @@ pub fn pr_touches_failing_test(test_id: &str, changed_files: &BTreeSet<String>) 
             return true;
         }
         for path_comp in file_lower.split('/') {
-            let comp_stem = path_comp
-                .rsplit_once('.')
-                .map_or(path_comp, |(s, _)| s);
+            let comp_stem = path_comp.rsplit_once('.').map_or(path_comp, |(s, _)| s);
             if comp_stem.len() >= 5
                 && !is_generic_stem(comp_stem)
                 && module_segments.contains(&comp_stem)

@@ -12,7 +12,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 pub use locktender_core::AdapterError;
-use locktender_core::{CandidatePr, CommitSha, MergeStrategy, Priority, PrNumber, RejectionReason};
+use locktender_core::{CandidatePr, CommitSha, MergeStrategy, PrNumber, Priority, RejectionReason};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +41,10 @@ impl Default for LabelMapping {
 impl LabelMapping {
     /// Resolves highest-precedence queue priority from a PR's label names.
     /// Returns `None` if the PR is marked `rejected` or carries no queue label.
-    pub fn classify_labels<'a>(&self, labels: impl IntoIterator<Item = &'a str>) -> Option<Priority> {
+    pub fn classify_labels<'a>(
+        &self,
+        labels: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Priority> {
         let mut has_p0 = false;
         let mut has_fast = false;
         let mut has_p1 = false;
@@ -224,11 +227,18 @@ impl FakeForge {
     }
 
     pub fn fail_next_finalizations(&self, count: usize) {
-        self.inner.lock().expect("fake forge lock").failing_finalizations = count;
+        self.inner
+            .lock()
+            .expect("fake forge lock")
+            .failing_finalizations = count;
     }
 
     pub fn finalized(&self) -> Vec<PrNumber> {
-        self.inner.lock().expect("fake forge lock").finalized.clone()
+        self.inner
+            .lock()
+            .expect("fake forge lock")
+            .finalized
+            .clone()
     }
 
     pub fn set_open_watch_prs(&self, prs: Vec<OpenPrBranch>) {
@@ -264,7 +274,11 @@ impl FakeForge {
     }
 
     pub fn rejections(&self) -> Vec<(PrNumber, RejectionReason)> {
-        self.inner.lock().expect("fake forge lock").rejections.clone()
+        self.inner
+            .lock()
+            .expect("fake forge lock")
+            .rejections
+            .clone()
     }
 
     pub fn statuses(&self) -> Vec<(CommitSha, String, GateStatus)> {
@@ -283,7 +297,12 @@ impl Forge for FakeForge {
     }
 
     async fn list_queued_prs(&self) -> Result<Vec<CandidatePr>, AdapterError> {
-        Ok(self.inner.lock().expect("fake forge lock").candidates.clone())
+        Ok(self
+            .inner
+            .lock()
+            .expect("fake forge lock")
+            .candidates
+            .clone())
     }
 
     async fn set_gate_status(
@@ -293,11 +312,11 @@ impl Forge for FakeForge {
         status: GateStatus,
         _description: &str,
     ) -> Result<(), AdapterError> {
-        self.inner
-            .lock()
-            .expect("fake forge lock")
-            .statuses
-            .push((sha.clone(), context.to_owned(), status));
+        self.inner.lock().expect("fake forge lock").statuses.push((
+            sha.clone(),
+            context.to_owned(),
+            status,
+        ));
         Ok(())
     }
 

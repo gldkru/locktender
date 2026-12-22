@@ -310,7 +310,9 @@ impl Forge for GitLabForge {
         };
         let resp = self
             .limiter
-            .send("POST", &url, Replay::Safe, || self.client.post(&url).json(&body))
+            .send("POST", &url, Replay::Safe, || {
+                self.client.post(&url).json(&body)
+            })
             .await?;
 
         if !resp.status().is_success() {
@@ -555,9 +557,12 @@ mod tests {
                 let first_line = req.lines().next().unwrap_or("").to_owned();
                 req_clone.lock().unwrap().push(req.clone());
 
-                let body = if first_line.starts_with("GET /api/v4/projects/corp%2Fmono/repository/branches/main") {
+                let body = if first_line
+                    .starts_with("GET /api/v4/projects/corp%2Fmono/repository/branches/main")
+                {
                     r#"{"name":"main","commit":{"id":"gl-main-sha-001"}}"#
-                } else if first_line.starts_with("GET /api/v4/projects/corp%2Fmono/merge_requests") {
+                } else if first_line.starts_with("GET /api/v4/projects/corp%2Fmono/merge_requests")
+                {
                     r#"[
                         {"iid":42,"title":"feat: payments","sha":"mr-42-sha","draft":false,"labels":["mq:p1"],"changes_count":"7","author":{"username":"alice"}},
                         {"iid":43,"title":"WIP draft","sha":"mr-43-sha","draft":true,"labels":["mq:ready"]}
@@ -621,7 +626,11 @@ mod tests {
         server.abort();
         let logged = requests_log.lock().unwrap();
         assert_eq!(logged.len(), 5);
-        assert!(logged[0].to_ascii_lowercase().contains("private-token: glpat-secret"));
+        assert!(
+            logged[0]
+                .to_ascii_lowercase()
+                .contains("private-token: glpat-secret")
+        );
         assert!(logged[3].contains("PUT /api/v4/projects/corp%2Fmono/merge_requests/42"));
         assert!(logged[3].contains("\"remove_labels\":\"mq:p1\""));
         assert!(logged[4].contains("POST /api/v4/projects/corp%2Fmono/merge_requests/42/notes"));

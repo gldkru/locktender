@@ -16,13 +16,19 @@ fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
         if let Some(value) = probe() {
             return value;
         }
-        assert!(started.elapsed() < Duration::from_secs(20), "timed out: {what}");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "timed out: {what}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
 fn alive(pid: &str) -> bool {
-    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
     let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     !stat.is_empty() && !stat.starts_with('Z')
 }
@@ -43,7 +49,13 @@ impl Daemon {
 
     fn terminate(&mut self) -> ExitStatus {
         let pid = self.0.id().to_string();
-        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
         wait_for("daemon exit", || self.0.try_wait().unwrap())
     }
 }

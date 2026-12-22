@@ -40,10 +40,7 @@ impl ScopeConfig {
     pub fn to_profile_req(&self, fallback_full: &ProfileResourceReq) -> ProfileResourceReq {
         ProfileResourceReq {
             min_cores: self.min_cores.unwrap_or(fallback_full.min_cores).max(1),
-            min_ram_gb: self
-                .min_ram_gb
-                .unwrap_or(fallback_full.min_ram_gb)
-                .max(0.5),
+            min_ram_gb: self.min_ram_gb.unwrap_or(fallback_full.min_ram_gb).max(0.5),
             sidecar_ram_gb: self
                 .sidecar_ram_gb
                 .unwrap_or(fallback_full.sidecar_ram_gb)
@@ -78,9 +75,9 @@ impl ScopeRoute {
 
     pub fn reason(&self) -> &str {
         match self {
-            Self::FastTrack { reason }
-            | Self::Scoped { reason, .. }
-            | Self::Global { reason } => reason.as_str(),
+            Self::FastTrack { reason } | Self::Scoped { reason, .. } | Self::Global { reason } => {
+                reason.as_str()
+            }
         }
     }
 }

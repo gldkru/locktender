@@ -206,7 +206,8 @@ impl RateLimiter {
             return;
         };
         if let Some(remaining) = h.remaining {
-            let stale = h.reset_epoch == s.reset_epoch && s.remaining.is_some_and(|r| r < remaining);
+            let stale =
+                h.reset_epoch == s.reset_epoch && s.remaining.is_some_and(|r| r < remaining);
             if !stale {
                 s.remaining = Some(remaining);
                 s.reset_epoch = h.reset_epoch;
@@ -408,13 +409,19 @@ mod tests {
             retry_after_secs: Some(u64::MAX),
             ..RateLimitHeaders::default()
         };
-        assert_eq!(throttle_wait(429, &huge_retry, false, now), Some(MAX_THROTTLE));
+        assert_eq!(
+            throttle_wait(429, &huge_retry, false, now),
+            Some(MAX_THROTTLE)
+        );
         let huge_reset = RateLimitHeaders {
             remaining: Some(0),
             reset_epoch: Some(u64::MAX),
             retry_after_secs: None,
         };
-        assert_eq!(throttle_wait(403, &huge_reset, false, now), Some(MAX_THROTTLE));
+        assert_eq!(
+            throttle_wait(403, &huge_reset, false, now),
+            Some(MAX_THROTTLE)
+        );
         assert_eq!(
             poll_backoff_for(Some(1), Some(u64::MAX), None, now),
             Some(MAX_THROTTLE)
@@ -450,6 +457,10 @@ mod tests {
             "a later, shorter throttle must not lift the longer block"
         );
         let s = limiter.state.lock().unwrap();
-        assert_eq!(s.remaining, Some(0), "stale budget in the same window must not win");
+        assert_eq!(
+            s.remaining,
+            Some(0),
+            "stale budget in the same window must not win"
+        );
     }
 }

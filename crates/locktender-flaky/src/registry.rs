@@ -490,7 +490,11 @@ impl LanguageRegistry {
                         // If THIS failing stage yielded zero parsed test IDs (e.g. a build, lint,
                         // typecheck, or crashed suite stage after an earlier stage had a quarantined
                         // test failure), record `stage:<short>` unconditionally so defang fails closed!
-                        if !failures_belong_to_stage(stage_extracted_failures, &current_stage, &base) {
+                        if !failures_belong_to_stage(
+                            stage_extracted_failures,
+                            &current_stage,
+                            &base,
+                        ) {
                             push_unique(
                                 &mut failed_tests,
                                 format!(
@@ -507,9 +511,7 @@ impl LanguageRegistry {
                     break;
                 }
             }
-            if !matched_stage_fail
-                && let Some(rest) = line.strip_prefix("✗ ")
-            {
+            if !matched_stage_fail && let Some(rest) = line.strip_prefix("✗ ") {
                 let rest = rest.trim();
                 // Ignore indented or bracketed runner markers already handled elsewhere unless it's a
                 // concise non-test stage summary (e.g. `✗ Typecheck`, `✗ Lint`, `✗ Build (3.2s)`).
@@ -587,7 +589,11 @@ impl LanguageRegistry {
 
 /// Extracted test failures only explain a failed stage marker when they were extracted inside that
 /// very stage (opened by a matching `▶ ` marker). Unknown or different stage -> fail closed.
-fn failures_belong_to_stage(extracted: usize, current_stage: &Option<String>, failed: &str) -> bool {
+fn failures_belong_to_stage(
+    extracted: usize,
+    current_stage: &Option<String>,
+    failed: &str,
+) -> bool {
     extracted > 0
         && current_stage
             .as_deref()
@@ -615,7 +621,11 @@ fn strip_trailing_duration(name: &str) -> &str {
             .last()
             .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'h' | b'm' | b's'))
         && (inner.contains(':') || inner.ends_with(['h', 'm', 's']));
-    if is_duration { name[..idx].trim_end() } else { name }
+    if is_duration {
+        name[..idx].trim_end()
+    } else {
+        name
+    }
 }
 
 /// Cargo's per-binary headers: `Running [unittests ]<src> (<binary path>)` and `Doc-tests <crate>`.
@@ -655,9 +665,7 @@ fn is_libtest_running_header(line: &str) -> bool {
 }
 
 fn is_go_package_summary_line(raw_line: &str) -> bool {
-    raw_line.starts_with("FAIL\t")
-        || raw_line.starts_with("ok  \t")
-        || raw_line.starts_with("?\t")
+    raw_line.starts_with("FAIL\t") || raw_line.starts_with("ok  \t") || raw_line.starts_with("?\t")
 }
 
 fn parse_rust_libtest_failed_count(line: &str) -> Option<usize> {

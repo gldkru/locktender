@@ -11,9 +11,7 @@ pub mod host_probe;
 
 use std::collections::BTreeMap;
 
-use locktender_core::{
-    BatchId, QueueConfig, QueueState, RunProfile, SlotId, SlotWarmth, UnixSecs,
-};
+use locktender_core::{BatchId, QueueConfig, QueueState, RunProfile, SlotId, SlotWarmth, UnixSecs};
 use serde::{Deserialize, Serialize};
 
 pub use config::{ProfileResourceReq, ResourcesConfig};
@@ -145,9 +143,9 @@ fn requirement_for_scope(
         let base_cores = sc_req.min_cores.max(1);
         let base_ram_mb = ((sc_req.min_ram_gb.max(0.5)) * 1024.0).round() as u64;
         let sidecar_mb = ((sc_req.sidecar_ram_gb.max(0.0)) * 1024.0).round() as u64;
-        let sc_bucket = calibrations
-            .iter()
-            .find(|c| c.profile == profile && c.warmth == warmth && c.scope.as_deref() == Some(sc_name));
+        let sc_bucket = calibrations.iter().find(|c| {
+            c.profile == profile && c.warmth == warmth && c.scope.as_deref() == Some(sc_name)
+        });
         let expected_secs = sc_bucket.map(|b| b.p95_duration_secs.max(1));
         let measured_proc_mb = sc_bucket.map(|b| {
             if sidecar_mb > 0 && b.p95_pgid_rss_mb > 0 {
@@ -162,7 +160,12 @@ fn requirement_for_scope(
             {
                 let floor_mb = ((base_ram_mb as f64) * 0.75).round() as u64;
                 let p95_padded = ((proc_mb as f64) * 1.10).round() as u64;
-                (base_cores, p95_padded.max(floor_mb), sidecar_mb, expected_secs)
+                (
+                    base_cores,
+                    p95_padded.max(floor_mb),
+                    sidecar_mb,
+                    expected_secs,
+                )
             }
             (SlotWarmth::Warm, _, _) => (base_cores, base_ram_mb, sidecar_mb, expected_secs),
             (SlotWarmth::Cold, Some(b), Some(proc_mb))
@@ -192,8 +195,7 @@ fn requirement_for_scope(
             }
         };
     }
-    let (cores, ram_mb, expected_secs) =
-        calibrated_requirement(cfg, calibrations, profile, warmth);
+    let (cores, ram_mb, expected_secs) = calibrated_requirement(cfg, calibrations, profile, warmth);
     let sidecar_mb = configured_sidecar_ram_mb(cfg, profile);
     (cores, ram_mb, sidecar_mb, expected_secs)
 }
@@ -306,12 +308,18 @@ pub fn calibrated_requirement(
             } else {
                 base_cores
             };
-            (cold_cores.max(1), p95_padded.max(base_ram_mb), expected_secs)
+            (
+                cold_cores.max(1),
+                p95_padded.max(base_ram_mb),
+                expected_secs,
+            )
         }
         (SlotWarmth::Cold, _, _) => {
             if profile == RunProfile::Full {
-                let cold_ram = ((base_ram_mb as f64) * cfg.cold_ram_multiplier.max(1.0)).round() as u64;
-                let cold_cores = ((base_cores as f64) * cfg.cold_cores_multiplier.max(1.0)).ceil() as u32;
+                let cold_ram =
+                    ((base_ram_mb as f64) * cfg.cold_ram_multiplier.max(1.0)).round() as u64;
+                let cold_cores =
+                    ((base_cores as f64) * cfg.cold_cores_multiplier.max(1.0)).ceil() as u32;
                 (cold_cores.max(1), cold_ram.max(base_ram_mb), expected_secs)
             } else {
                 (base_cores, base_ram_mb, expected_secs)
@@ -364,12 +372,12 @@ pub fn evaluate_config_advice(
     let cfg_full_ram_gb = res_cfg.full.min_ram_gb.max(0.5);
     let max_concurrent_by_cores = (cores / cfg_full_cores).min(res_cfg.max_batch_slots as u32);
 
-    let warm_full = calibrations
-        .iter()
-        .find(|c| c.profile == RunProfile::Full && c.warmth == SlotWarmth::Warm && c.scope.is_none());
-    let cold_full = calibrations
-        .iter()
-        .find(|c| c.profile == RunProfile::Full && c.warmth == SlotWarmth::Cold && c.scope.is_none());
+    let warm_full = calibrations.iter().find(|c| {
+        c.profile == RunProfile::Full && c.warmth == SlotWarmth::Warm && c.scope.is_none()
+    });
+    let cold_full = calibrations.iter().find(|c| {
+        c.profile == RunProfile::Full && c.warmth == SlotWarmth::Cold && c.scope.is_none()
+    });
 
     let rec_ram_from_warm = warm_full
         .map(|w| {
@@ -485,7 +493,11 @@ pub fn evaluate_config_advice(
         && w.p95_pgid_rss_mb > 0
     {
         let cfg_sidecar_mb = configured_sidecar_ram_mb(res_cfg, RunProfile::Full);
-        if w.p95_ram_mb > w.p95_pgid_rss_mb.saturating_add(cfg_sidecar_mb).saturating_add(1536) {
+        if w.p95_ram_mb
+            > w.p95_pgid_rss_mb
+                .saturating_add(cfg_sidecar_mb)
+                .saturating_add(1536)
+        {
             let observed_sidecar_gb =
                 (w.p95_ram_mb.saturating_sub(w.p95_pgid_rss_mb) as f64) / 1024.0;
             let rec_sidecar_gb = (observed_sidecar_gb * 1.15).ceil().max(1.0);
@@ -527,7 +539,10 @@ pub fn evaluate_admission(
     if !res_cfg.enabled {
         let mut quotas = BTreeMap::new();
         for &s in &base_queue.batch_slots {
-            let st = slot_states.get(&s).copied().unwrap_or(SlotDiskAndRss::ABSENT);
+            let st = slot_states
+                .get(&s)
+                .copied()
+                .unwrap_or(SlotDiskAndRss::ABSENT);
             let (mut cores, mut ram_mb, expected_secs) =
                 calibrated_requirement(res_cfg, calibrations, RunProfile::Full, st.warmth);
             let sidecar_ram_mb = configured_sidecar_ram_mb(res_cfg, RunProfile::Full);
@@ -547,7 +562,10 @@ pub fn evaluate_admission(
             );
         }
         if let Some(fs) = base_queue.fast_slot {
-            let st = slot_states.get(&fs).copied().unwrap_or(SlotDiskAndRss::ABSENT);
+            let st = slot_states
+                .get(&fs)
+                .copied()
+                .unwrap_or(SlotDiskAndRss::ABSENT);
             let (mut cores, mut ram_mb, expected_secs) =
                 calibrated_requirement(res_cfg, calibrations, RunProfile::Fast, st.warmth);
             let sidecar_ram_mb = configured_sidecar_ram_mb(res_cfg, RunProfile::Fast);
@@ -596,8 +614,12 @@ pub fn evaluate_admission(
     let mut active_cold_full_slots: usize = 0;
     let mut throttle_reason: Option<String> = None;
 
-    let slot_info =
-        |s: SlotId| -> SlotDiskAndRss { slot_states.get(&s).copied().unwrap_or(SlotDiskAndRss::ABSENT) };
+    let slot_info = |s: SlotId| -> SlotDiskAndRss {
+        slot_states
+            .get(&s)
+            .copied()
+            .unwrap_or(SlotDiskAndRss::ABSENT)
+    };
 
     // Pass 1: Lock in all currently busy slots (active or assembling) and account for their unspent reservations.
     let mut all_known_busy: Vec<(SlotId, RunProfile, Option<String>)> = Vec::new();
@@ -664,13 +686,10 @@ pub fn evaluate_admission(
     }
     // Startup: the sidecar is not yet in `host.avail_ram_mb` -> its full reservation stays.
     // Steady state: it already is -> reserving it again would double-count it.
-    unspent_active_ram_mb = unspent_active_ram_mb.saturating_add(
-        busy_sidecar_ram_mb.saturating_sub(visible_sidecar_ram_mb(
-            host.avail_ram_mb,
-            max_start_avail_ram_mb,
-            busy_local_rss_mb,
-        )),
-    );
+    unspent_active_ram_mb =
+        unspent_active_ram_mb.saturating_add(busy_sidecar_ram_mb.saturating_sub(
+            visible_sidecar_ram_mb(host.avail_ram_mb, max_start_avail_ram_mb, busy_local_rss_mb),
+        ));
 
     let cpu_overloaded = if host.cpu_psi_is_cgroup_scoped {
         // Inside a dedicated cgroup v2 slice, own `cpu.pressure` already reflects real CPU
@@ -706,8 +725,13 @@ pub fn evaluate_admission(
             .and_then(|opt| opt.as_deref());
         let info = slot_info(s);
         let is_remote = res_cfg.remote_slot_ids.contains(&s);
-        let (mut req_cores, mut req_ram_mb, sidecar_ram_mb, expected_secs) =
-            requirement_for_scope(res_cfg, calibrations, RunProfile::Full, next_scope, info.warmth);
+        let (mut req_cores, mut req_ram_mb, sidecar_ram_mb, expected_secs) = requirement_for_scope(
+            res_cfg,
+            calibrations,
+            RunProfile::Full,
+            next_scope,
+            info.warmth,
+        );
 
         // Remote SSH slots execute on their own worker machine and do not consume local CPU/RAM.
         if is_remote {
@@ -790,7 +814,10 @@ pub fn evaluate_admission(
 
         if mem_overloaded {
             throttle_reason.get_or_insert_with(|| {
-                format!("mem_psi ({:.1}% > {:.1}%)", host.mem_psi_pct, res_cfg.max_mem_pressure_pct)
+                format!(
+                    "mem_psi ({:.1}% > {:.1}%)",
+                    host.mem_psi_pct, res_cfg.max_mem_pressure_pct
+                )
             });
             continue;
         }
@@ -859,7 +886,9 @@ pub fn evaluate_admission(
         let sidecar_ram_mb = configured_sidecar_ram_mb(res_cfg, RunProfile::Fast);
         let fast_cores = cores.min(budget_cores);
         let fast_ram_mb = ram_mb.min(budget_ram_mb);
-        let fast_host_ram_mb = fast_ram_mb.saturating_add(sidecar_ram_mb).min(budget_ram_mb);
+        let fast_host_ram_mb = fast_ram_mb
+            .saturating_add(sidecar_ram_mb)
+            .min(budget_ram_mb);
         let fits_hard_budget = !res_cfg.has_hard_budget()
             || (reserved_cores.saturating_add(fast_cores) <= budget_cores
                 && reserved_ram_mb.saturating_add(fast_host_ram_mb) <= budget_ram_mb);
@@ -1079,7 +1108,8 @@ mod tests {
                 p95_load1: 6.0,
             },
         ];
-        let (_, cold_ram, _) = calibrated_requirement(&cfg, &cals, RunProfile::Full, SlotWarmth::Cold);
+        let (_, cold_ram, _) =
+            calibrated_requirement(&cfg, &cals, RunProfile::Full, SlotWarmth::Cold);
         let (_, warm_ram, warm_eta) =
             calibrated_requirement(&cfg, &cals, RunProfile::Full, SlotWarmth::Warm);
         assert!(cold_ram >= 17_500);
@@ -1142,7 +1172,11 @@ mod tests {
         // If user explicitly caps `max_cores = 20` on the 32-core server, advisor respects the forced cap!
         cfg.max_cores = Some(20);
         let capped_advice = evaluate_config_advice(&cfg, &big_host, &cals, &underused);
-        assert!(!capped_advice.iter().any(|a| a.code == "cores_over_reserved"));
+        assert!(
+            !capped_advice
+                .iter()
+                .any(|a| a.code == "cores_over_reserved")
+        );
     }
 
     #[test]
@@ -1315,7 +1349,11 @@ mod tests {
         // NOT `p95_ram_mb` (4096 * 1.1 = 4506) + sidecar (3072) = 7578 MiB!
         let (_, proc_ram, eta) =
             calibrated_requirement(&cfg, &cals, RunProfile::Full, SlotWarmth::Warm);
-        assert_eq!(eta, Some(450), "scoped go_api calibration must not pollute global ETA");
+        assert_eq!(
+            eta,
+            Some(450),
+            "scoped go_api calibration must not pollute global ETA"
+        );
         assert!(
             proc_ram <= 2_048,
             "sidecar RAM must not be double-counted into process RAM, got {proc_ram} MiB"
@@ -1517,9 +1555,19 @@ mod tests {
             (2, running_slot(0, None)),
         ]);
         let one_sidecar_up = 26_000 - 4_096 - 50;
-        let plan_one = evaluate_admission(&base_q, &cfg, &host_32g(one_sidecar_up), &[], &state, &slots);
+        let plan_one = evaluate_admission(
+            &base_q,
+            &cfg,
+            &host_32g(one_sidecar_up),
+            &[],
+            &state,
+            &slots,
+        );
         // Unspent: process 96 + 4 046, slot-1's 4 GiB sidecar still pending.
-        assert_eq!(plan_one.effective_avail_ram_mb, one_sidecar_up - 4_142 - 4_096);
+        assert_eq!(
+            plan_one.effective_avail_ram_mb,
+            one_sidecar_up - 4_142 - 4_096
+        );
         assert_eq!(
             plan_one.queue_config.batch_slots,
             vec![0, 1],
@@ -1527,9 +1575,18 @@ mod tests {
         );
 
         // Both sidecars up: the probe shows both, nothing left to reserve -> same headroom.
-        let plan_both =
-            evaluate_admission(&base_q, &cfg, &host_32g(one_sidecar_up - 4_096), &[], &state, &slots);
-        assert_eq!(plan_both.effective_avail_ram_mb, plan_one.effective_avail_ram_mb);
+        let plan_both = evaluate_admission(
+            &base_q,
+            &cfg,
+            &host_32g(one_sidecar_up - 4_096),
+            &[],
+            &state,
+            &slots,
+        );
+        assert_eq!(
+            plan_both.effective_avail_ram_mb,
+            plan_one.effective_avail_ram_mb
+        );
     }
 
     #[test]
@@ -1572,7 +1629,8 @@ mod tests {
         // 2. When Locktender's own cgroup `cpu.pressure` spikes above limit (35%), `slot-1` IS held!
         let mut cgroup_high_psi = cgroup_low_psi;
         cgroup_high_psi.cpu_psi_pct = 35.0;
-        let plan_psi_hold = evaluate_admission(&base_q, &cfg, &cgroup_high_psi, &[], &state, &slots);
+        let plan_psi_hold =
+            evaluate_admission(&base_q, &cfg, &cgroup_high_psi, &[], &state, &slots);
         assert_eq!(plan_psi_hold.queue_config.batch_slots, vec![0]);
         assert!(
             plan_psi_hold

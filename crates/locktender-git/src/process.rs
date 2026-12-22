@@ -80,7 +80,12 @@ pub fn network_git() -> Command {
     let mut cmd = Command::new("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .args(["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false"]);
+        .args([
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "fetch.recurseSubmodules=false",
+        ]);
     cmd
 }
 
@@ -199,7 +204,9 @@ impl PipeCapture {
                     if n == 0 {
                         break;
                     }
-                    sink.lock().expect("pipe buffer").extend_from_slice(&chunk[..n]);
+                    sink.lock()
+                        .expect("pipe buffer")
+                        .extend_from_slice(&chunk[..n]);
                 }
                 let _ = tx.send(());
             });
@@ -235,7 +242,10 @@ mod tests {
 
     fn alive(pid: &str) -> bool {
         // A zombie awaiting its reaper is dead for our purposes.
-        let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
         let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         !stat.is_empty() && !stat.starts_with('Z')
     }
@@ -246,8 +256,12 @@ mod tests {
         let pid_file = tmp.path().join("pid");
         let script = format!("sleep 60 & echo $! > {}; wait", pid_file.display());
         let started = Instant::now();
-        let err = run_network_git(sh(&script), "git fetch", &limits(Duration::from_millis(500)))
-            .unwrap_err();
+        let err = run_network_git(
+            sh(&script),
+            "git fetch",
+            &limits(Duration::from_millis(500)),
+        )
+        .unwrap_err();
         assert!(matches!(err, GitError::TimedOut { .. }), "{err}");
         assert!(!err.is_permanent_assembly_error());
         assert!(started.elapsed() < Duration::from_secs(10));

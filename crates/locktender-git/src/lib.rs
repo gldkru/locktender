@@ -20,11 +20,11 @@ use thiserror::Error;
 
 mod process;
 
-use process::{kill_process_group, local_git, run_git_output, stdout_or_failure};
 pub use process::{
     DEFAULT_NETWORK_TIMEOUT, HOST_GIT_CONFIG, HOST_GIT_ENV, NetworkLimits, network_git,
     run_network_git,
 };
+use process::{kill_process_group, local_git, run_git_output, stdout_or_failure};
 
 /// Deadline of the initial clone, which transfers the whole history.
 const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -282,7 +282,11 @@ pub enum CacheNamespace {
 
 impl CacheNamespace {
     pub fn from_trusted(trusted: bool) -> Self {
-        if trusted { Self::Trusted } else { Self::Untrusted }
+        if trusted {
+            Self::Trusted
+        } else {
+            Self::Untrusted
+        }
     }
 
     pub fn as_str(self) -> &'static str {
@@ -379,8 +383,7 @@ impl GitEngine {
         };
         let has_real_artifacts = if primary_cache == "target" {
             entries.flatten().any(|entry| {
-                entry.file_type().is_ok_and(|ft| ft.is_dir())
-                    || entry.file_name() != "CACHEDIR.TAG"
+                entry.file_type().is_ok_and(|ft| ft.is_dir()) || entry.file_name() != "CACHEDIR.TAG"
             })
         } else {
             entries.flatten().next().is_some()
@@ -1099,7 +1102,10 @@ impl GitEngine {
         namespace: CacheNamespace,
     ) -> Result<PathBuf, GitError> {
         let slot_dir = self.slot_path(slot);
-        let ns_root = self.slots_dir.join(CACHE_NS_DIR).join(format!("slot-{slot}"));
+        let ns_root = self
+            .slots_dir
+            .join(CACHE_NS_DIR)
+            .join(format!("slot-{slot}"));
         let mode_file = ns_root.join("mode");
         let occupant = std::fs::read_to_string(&mode_file)
             .ok()
@@ -1512,7 +1518,14 @@ impl GitEngine {
             .env("GIT_AUTHOR_EMAIL", author_email)
             .env("GIT_COMMITTER_NAME", "locktender-bot")
             .env("GIT_COMMITTER_EMAIL", "locktender-bot@localhost")
-            .args(["commit-tree", tree_oid, "-p", parent.as_str(), "-m", message])
+            .args([
+                "commit-tree",
+                tree_oid,
+                "-p",
+                parent.as_str(),
+                "-m",
+                message,
+            ])
             .output()
             .map_err(|source| GitError::Io {
                 cmd: cmd_desc.clone(),
@@ -1596,49 +1609,49 @@ impl GitEngine {
                 .run_bare(&["rev-parse", &format!("{c_str}^")])?
                 .trim()
                 .to_owned();
-            let tree_oid = match self.check_merge_tree_with_base(&parent_oid, &cur_tip, &commit_sha)? {
-                MergeTreeOutcome::Clean { tree_oid } => tree_oid,
-                MergeTreeOutcome::Conflicted {
-                    conflicted_tree_oid,
-                    conflicting_files,
-                } => match self
-                    .try_auto_resolve_conflicted_tree(
-                        Some(&parent_oid),
-                        &cur_tip,
-                        &commit_sha,
-                        &conflicted_tree_oid,
-                        &conflicting_files,
-                        resolve_ctx,
-                    )?
-                    .into_result()
-                {
-                    Ok((healed_tree, names)) => {
-                        for f in conflicting_files {
-                            if !resolved_files.contains(&f) {
-                                resolved_files.push(f);
+            let tree_oid =
+                match self.check_merge_tree_with_base(&parent_oid, &cur_tip, &commit_sha)? {
+                    MergeTreeOutcome::Clean { tree_oid } => tree_oid,
+                    MergeTreeOutcome::Conflicted {
+                        conflicted_tree_oid,
+                        conflicting_files,
+                    } => match self
+                        .try_auto_resolve_conflicted_tree(
+                            Some(&parent_oid),
+                            &cur_tip,
+                            &commit_sha,
+                            &conflicted_tree_oid,
+                            &conflicting_files,
+                            resolve_ctx,
+                        )?
+                        .into_result()
+                    {
+                        Ok((healed_tree, names)) => {
+                            for f in conflicting_files {
+                                if !resolved_files.contains(&f) {
+                                    resolved_files.push(f);
+                                }
                             }
-                        }
-                        for n in names {
-                            if !resolver_names.contains(&n) {
-                                resolver_names.push(n);
+                            for n in names {
+                                if !resolver_names.contains(&n) {
+                                    resolver_names.push(n);
+                                }
                             }
+                            healed_tree
                         }
-                        healed_tree
-                    }
-                    Err(regen_failure) => {
-                        return Ok(RebaseReplayOutcome::Conflicted {
-                            conflicting_files,
-                            regen_failure,
-                        });
-                    }
-                },
-            };
+                        Err(regen_failure) => {
+                            return Ok(RebaseReplayOutcome::Conflicted {
+                                conflicting_files,
+                                regen_failure,
+                            });
+                        }
+                    },
+                };
 
             if tree_oid == cur_tree {
                 continue;
             }
-            let (author_name, author_email, body) =
-                self.read_commit_author_and_body(&commit_sha);
+            let (author_name, author_email, body) = self.read_commit_author_and_body(&commit_sha);
             let msg = if body.is_empty() {
                 format!("Rebased {}", &c_str[..c_str.len().min(8)])
             } else {
@@ -1664,7 +1677,11 @@ impl GitEngine {
     /// `(mode, oid)` of blob `file` in `rev`; `Ok(None)` when absent or not a blob. `ls-tree`
     /// failures (missing objects) are errors, never "file absent". `--literal-pathspecs` keeps
     /// names such as `:!x` or `:(top)x` from being parsed as pathspec magic.
-    fn lookup_tree_blob(&self, rev: &str, file: &str) -> Result<Option<(String, String)>, GitError> {
+    fn lookup_tree_blob(
+        &self,
+        rev: &str,
+        file: &str,
+    ) -> Result<Option<(String, String)>, GitError> {
         let out = self.run_bare(&["--literal-pathspecs", "ls-tree", "-z", rev, "--", file])?;
         let Some((meta, _)) = out.split('\0').next().and_then(|l| l.split_once('\t')) else {
             return Ok(None);
@@ -1750,7 +1767,11 @@ impl GitEngine {
     }
 
     fn run_bare_with_index(&self, index_file: &Path, args: &[&str]) -> Result<String, GitError> {
-        let cmd_desc = format!("git --git-dir={} {}", self.bare_dir.display(), args.join(" "));
+        let cmd_desc = format!(
+            "git --git-dir={} {}",
+            self.bare_dir.display(),
+            args.join(" ")
+        );
         let out = local_git()
             .arg("--git-dir")
             .arg(&self.bare_dir)
@@ -1803,9 +1824,15 @@ impl GitEngine {
         };
 
         let pid = std::process::id();
-        let f_ours = self.bare_dir.join(format!("locktender-union-{pid}-{seq}-ours"));
-        let f_base = self.bare_dir.join(format!("locktender-union-{pid}-{seq}-base"));
-        let f_theirs = self.bare_dir.join(format!("locktender-union-{pid}-{seq}-theirs"));
+        let f_ours = self
+            .bare_dir
+            .join(format!("locktender-union-{pid}-{seq}-ours"));
+        let f_base = self
+            .bare_dir
+            .join(format!("locktender-union-{pid}-{seq}-base"));
+        let f_theirs = self
+            .bare_dir
+            .join(format!("locktender-union-{pid}-{seq}-theirs"));
         std::fs::write(&f_ours, &ours_bytes).map_err(|source| GitError::Io {
             cmd: "write union ours tmp".into(),
             source,
@@ -1875,9 +1902,10 @@ impl GitEngine {
         }
 
         let seq = RESOLVE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_index = self
-            .bare_dir
-            .join(format!("locktender-resolve-{}-{seq}.idx", std::process::id()));
+        let tmp_index = self.bare_dir.join(format!(
+            "locktender-resolve-{}-{seq}.idx",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&tmp_index);
 
         // `Ok(None)`: a resolver cannot produce a result for this conflict (e.g. `union` on binary
@@ -2209,7 +2237,12 @@ impl GitEngine {
     /// Runs `git` against a slot worktree with the host-side admin dir as explicit `--git-dir` plus
     /// `--work-tree` and the [`HOST_GIT_CONFIG`] hardening, so nothing inside the worktree (its
     /// `.git` entry, a planted repo config, hooks, fsmonitor, filters) can execute through host git.
-    fn run_slot_git(&self, admin: &Path, slot_dir: &Path, args: &[&str]) -> Result<String, GitError> {
+    fn run_slot_git(
+        &self,
+        admin: &Path,
+        slot_dir: &Path,
+        args: &[&str],
+    ) -> Result<String, GitError> {
         let mut cmd = local_git();
         cmd.arg("--git-dir")
             .arg(admin)
@@ -2217,11 +2250,18 @@ impl GitEngine {
             .arg(slot_dir)
             .args(args)
             .current_dir(slot_dir);
-        run_git_output(cmd, format!("git --work-tree={} {}", slot_dir.display(), args.join(" ")))
+        run_git_output(
+            cmd,
+            format!("git --work-tree={} {}", slot_dir.display(), args.join(" ")),
+        )
     }
 
     fn run_bare(&self, args: &[&str]) -> Result<String, GitError> {
-        let cmd_desc = format!("git --git-dir={} {}", self.bare_dir.display(), args.join(" "));
+        let cmd_desc = format!(
+            "git --git-dir={} {}",
+            self.bare_dir.display(),
+            args.join(" ")
+        );
         let mut cmd = local_git();
         cmd.arg("--git-dir").arg(&self.bare_dir).args(args);
         run_git_output(cmd, cmd_desc)
@@ -2229,7 +2269,11 @@ impl GitEngine {
 
     /// [`Self::run_bare`] for commands that reach `origin` (see [`network_git`]).
     fn run_bare_network(&self, args: &[&str]) -> Result<String, GitError> {
-        let cmd_desc = format!("git --git-dir={} {}", self.bare_dir.display(), args.join(" "));
+        let cmd_desc = format!(
+            "git --git-dir={} {}",
+            self.bare_dir.display(),
+            args.join(" ")
+        );
         let mut cmd = network_git();
         cmd.arg("--git-dir").arg(&self.bare_dir).args(args);
         stdout_or_failure(&run_network_git(cmd, &cmd_desc, &self.network)?, cmd_desc)
@@ -2320,7 +2364,10 @@ fn is_allowed_regen_env_key(key: &str) -> bool {
         "AUTH",
         "REDIS",
     ];
-    if EXACT_ALLOW.iter().any(|allowed| key.eq_ignore_ascii_case(allowed)) {
+    if EXACT_ALLOW
+        .iter()
+        .any(|allowed| key.eq_ignore_ascii_case(allowed))
+    {
         return true;
     }
     let upper = key.to_ascii_uppercase();
@@ -2339,7 +2386,10 @@ const REGEN_GIT_ENV: &[(&str, &str)] = &[
     ("GIT_CONFIG_KEY_0", "credential.helper"),
     ("GIT_CONFIG_VALUE_0", ""),
     ("GIT_CONFIG_KEY_1", "remote.origin.pushurl"),
-    ("GIT_CONFIG_VALUE_1", "locktender-regenerate-push-disabled://"),
+    (
+        "GIT_CONFIG_VALUE_1",
+        "locktender-regenerate-push-disabled://",
+    ),
 ];
 
 /// Builds the host-mode `regenerate` command. Host mode is NOT a sandbox (it runs as the daemon's
@@ -2385,7 +2435,10 @@ fn host_regen_command(
 /// tools never auto-load `~/.git-credentials`, `~/.config/gh`, `~/.npmrc`, or `~/.netrc`.
 fn create_regen_home() -> std::io::Result<PathBuf> {
     let seq = RESOLVE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("locktender-regen-home-{}-{seq}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "locktender-regen-home-{}-{seq}",
+        std::process::id()
+    ));
     // `create_dir` (not `_all`) fails on any pre-existing entry, including a planted symlink.
     std::fs::create_dir(&dir)?;
     #[cfg(unix)]
@@ -2494,17 +2547,16 @@ fn run_regen_command_bounded(
         );
         container = Some((sb.bin.as_str(), cname.clone()));
         let mut c = Command::new(&sb.bin);
-        c.args(["run", "--rm", "--init", "--name", &cname])
-            .args([
-                // `regen-<slot>`, never the bare slot id: CI's label-based orphan reaping
-                // (`locktender.slot=<slot>`) must not kill a regenerate container of the same slot.
-                "--label",
-                &format!("locktender.slot=regen-{slot_id}"),
-                "--label",
-                &format!("locktender.namespace={}", sb.namespace),
-                "--label",
-                "locktender.kind=regenerate",
-            ]);
+        c.args(["run", "--rm", "--init", "--name", &cname]).args([
+            // `regen-<slot>`, never the bare slot id: CI's label-based orphan reaping
+            // (`locktender.slot=<slot>`) must not kill a regenerate container of the same slot.
+            "--label",
+            &format!("locktender.slot=regen-{slot_id}"),
+            "--label",
+            &format!("locktender.namespace={}", sb.namespace),
+            "--label",
+            "locktender.kind=regenerate",
+        ]);
         if sb.map_host_user
             && let Some(ug) = owner_uid_gid_spec(slot_dir)
         {
@@ -2529,7 +2581,11 @@ fn run_regen_command_bounded(
                 .arg(format!("LOCKTENDER_CACHE_DIR={}", cache_dir.trim()));
         }
         for (flag, value) in default_regen_container_limits() {
-            if !sb.extra_args.iter().any(|a| a == flag || a.starts_with(&format!("{flag}="))) {
+            if !sb
+                .extra_args
+                .iter()
+                .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
+            {
                 c.arg(format!("{flag}={value}"));
             }
         }
@@ -2570,7 +2626,9 @@ fn run_regen_command_bounded(
 /// `extra_args` already sets that flag. `--cpus` never exceeds the host's CPU count (docker rejects
 /// larger values).
 fn default_regen_container_limits() -> [(&'static str, String); 3] {
-    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(4);
+    let cpus = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(4);
     [
         ("--cpus", cpus.to_string()),
         ("--memory", "8g".to_owned()),
@@ -2662,7 +2720,10 @@ fn wait_regen_child(
                 if status.success() {
                     return Ok(());
                 }
-                return Err(format!("exited with {status}; output tail:\n{}", tail.finish()));
+                return Err(format!(
+                    "exited with {status}; output tail:\n{}",
+                    tail.finish()
+                ));
             }
             Ok(None) if Instant::now() >= deadline => {
                 abort(&mut child);
@@ -2718,7 +2779,10 @@ mod tests {
 
         run_git(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
 
         std::fs::write(work.join("shared.txt"), "base-line\n").unwrap();
         run_git(&work, &["add", "."]);
@@ -2872,7 +2936,10 @@ mod tests {
 
         run_git(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
 
         std::fs::write(work.join("base.txt"), "v0\n").unwrap();
         run_git(&work, &["add", "."]);
@@ -2897,7 +2964,10 @@ mod tests {
         run_git(&work, &["commit", "-m", "feat(py): clean first commit"]);
         std::fs::write(work.join("go_service.go"), "package conflicting\n").unwrap();
         run_git(&work, &["add", "."]);
-        run_git(&work, &["commit", "-m", "feat(go): conflicting second commit"]);
+        run_git(
+            &work,
+            &["commit", "-m", "feat(go): conflicting second commit"],
+        );
         let pr2_sha = CommitSha(run_git(&work, &["rev-parse", "HEAD"]));
         run_git(&work, &["push", "origin", "pr-2"]);
 
@@ -2964,7 +3034,10 @@ mod tests {
                 &format!("{}..{}", main_sha.as_str(), sq.tip_sha.as_str()),
             ])
             .unwrap();
-        assert!(sq_merges.trim().is_empty(), "squash chain must have 0 merge commits");
+        assert!(
+            sq_merges.trim().is_empty(),
+            "squash chain must have 0 merge commits"
+        );
         let sq_count: usize = engine
             .run_bare(&[
                 "rev-list",
@@ -3267,12 +3340,20 @@ mod tests {
 
         run_git(
             tmp.path(),
-            &["init", "--bare", "--initial-branch=develop", origin.to_str().unwrap()],
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=develop",
+                origin.to_str().unwrap(),
+            ],
         );
         run_git(&work, &["init", "--initial-branch=develop"]);
         run_git(&work, &["config", "user.name", "Test"]);
         run_git(&work, &["config", "user.email", "test@local"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
 
         std::fs::write(work.join("app.txt"), "v1\n").unwrap();
         run_git(&work, &["add", "."]);
@@ -3307,10 +3388,21 @@ mod tests {
         // 3. True Atomic CAS: if an admin force-rewinds `origin/develop` backwards from `c2` to `c1`,
         //    `fast_forward_remote(expected_base = c2, new_tip = c3)` MUST reject (`stale info`)
         //    instead of silently re-introducing reverted `c2`!
-        run_git(&work, &["push", "--force", "origin", &format!("{}:refs/heads/develop", c1.as_str())]);
+        run_git(
+            &work,
+            &[
+                "push",
+                "--force",
+                "origin",
+                &format!("{}:refs/heads/develop", c1.as_str()),
+            ],
+        );
         let rewound_cas = engine.fast_forward_remote(&c2, &c3, "develop").unwrap();
         assert!(
-            matches!(rewound_cas, FastForwardOutcome::RejectedNonFastForward { .. }),
+            matches!(
+                rewound_cas,
+                FastForwardOutcome::RejectedNonFastForward { .. }
+            ),
             "CAS push must reject when remote was rewound from expected_base c2 to c1, got {rewound_cas:?}"
         );
         assert_eq!(
@@ -3333,12 +3425,20 @@ mod tests {
 
         run_git(
             tmp.path(),
-            &["init", "--bare", "--initial-branch=main", origin.to_str().unwrap()],
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                origin.to_str().unwrap(),
+            ],
         );
         run_git(&work, &["init", "--initial-branch=main"]);
         run_git(&work, &["config", "user.name", "Test"]);
         run_git(&work, &["config", "user.email", "test@local"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
 
         std::fs::write(work.join("app.txt"), "v1\n").unwrap();
         run_git(&work, &["add", "."]);
@@ -3389,7 +3489,10 @@ mod tests {
         // SAFETY: unique test-only env variable names not read by other tests.
         unsafe {
             std::env::set_var("LOCKTENDER_REGEN_UNIT_TEST_TOKEN", "super-secret-value");
-            std::env::set_var("LOCKTENDER_REGEN_UNIT_TEST_CUSTOM", "should-also-be-cleared");
+            std::env::set_var(
+                "LOCKTENDER_REGEN_UNIT_TEST_CUSTOM",
+                "should-also-be-cleared",
+            );
         }
         let ok = run_regen_command_bounded(
             tmp.path(),
@@ -3456,9 +3559,18 @@ mod tests {
         assert!(args_txt.contains("--network"));
         // CI orphan reaping filters `label=locktender.slot=<slot>` (exact match): a regenerate
         // container of slot 2 must carry a distinct value so slot-2 CI cleanup never kills it.
-        assert!(args_txt.lines().any(|l| l == "locktender.slot=regen-2"), "{args_txt}");
-        assert!(!args_txt.lines().any(|l| l == "locktender.slot=2"), "{args_txt}");
-        assert!(args_txt.contains("locktender_regen_cache_demo_slot_2:/cache"), "{args_txt}");
+        assert!(
+            args_txt.lines().any(|l| l == "locktender.slot=regen-2"),
+            "{args_txt}"
+        );
+        assert!(
+            !args_txt.lines().any(|l| l == "locktender.slot=2"),
+            "{args_txt}"
+        );
+        assert!(
+            args_txt.contains("locktender_regen_cache_demo_slot_2:/cache"),
+            "{args_txt}"
+        );
     }
 
     /// `main` rewrote `deps.lock` and deleted `gone.txt` after `base`; open branches:
@@ -3483,10 +3595,18 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         run_git(
             tmp.path(),
-            &["init", "--bare", "--initial-branch=main", origin.to_str().unwrap()],
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                origin.to_str().unwrap(),
+            ],
         );
         run_git(&work, &["init", "--initial-branch=main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
 
         std::fs::write(work.join("deps.lock"), "LOCK:v0\n").unwrap();
         std::fs::write(work.join("a.txt"), "a0\n").unwrap();
@@ -3510,8 +3630,12 @@ mod tests {
             run_git(&work, &["push", "-q", "origin", name]);
             CommitSha(run_git(&work, &["rev-parse", "HEAD"]))
         };
-        let fork_a = branch("fork-a", &|w| std::fs::write(w.join("a.txt"), "a-fork\n").unwrap());
-        let pr_b = branch("pr-b", &|w| std::fs::write(w.join("deps.lock"), "LOCK:b\n").unwrap());
+        let fork_a = branch("fork-a", &|w| {
+            std::fs::write(w.join("a.txt"), "a-fork\n").unwrap()
+        });
+        let pr_b = branch("pr-b", &|w| {
+            std::fs::write(w.join("deps.lock"), "LOCK:b\n").unwrap()
+        });
         let pr_c = branch("pr-c", &|w| {
             std::fs::write(w.join("gone.txt"), "edited by pr-c\n").unwrap();
             std::fs::write(w.join("c.txt"), "c\n").unwrap();
@@ -3556,7 +3680,10 @@ mod tests {
         }
     }
 
-    fn slot0_ctx(resolvers: &[ConflictResolverRule], trusted_base: bool) -> ConflictResolveContext<'_> {
+    fn slot0_ctx(
+        resolvers: &[ConflictResolverRule],
+        trusted_base: bool,
+    ) -> ConflictResolveContext<'_> {
         ConflictResolveContext {
             resolvers,
             work_slot: Some(0),
@@ -3587,7 +3714,11 @@ mod tests {
 
         // (a) Fork A merges cleanly first, then same-repo B conflicts on `deps.lock`: B's regenerate
         //     would execute a tree containing A's fork code, so it must not run under any strategy.
-        for strategy in [MergeStrategy::NoFf, MergeStrategy::Squash, MergeStrategy::Rebase] {
+        for strategy in [
+            MergeStrategy::NoFf,
+            MergeStrategy::Squash,
+            MergeStrategy::Rebase,
+        ] {
             let res = fx
                 .engine
                 .build_batch_chain_up_to_with_resolvers(
@@ -3640,8 +3771,14 @@ mod tests {
                 &slot0_ctx(&rules, false),
             )
             .unwrap();
-        assert!(!sentinel.exists(), "SECURITY: regenerate executed on an untrusted base");
-        assert_eq!(res.rejected_conflicts, vec![(2, vec!["deps.lock".to_string()])]);
+        assert!(
+            !sentinel.exists(),
+            "SECURITY: regenerate executed on an untrusted base"
+        );
+        assert_eq!(
+            res.rejected_conflicts,
+            vec![(2, vec!["deps.lock".to_string()])]
+        );
 
         // Open-PR branch sync: same rule for the PR itself (fork) and for the base attestation.
         for (pr_is_fork, trusted_base) in [(true, true), (false, false)] {
@@ -3660,7 +3797,10 @@ mod tests {
                 matches!(out, BranchSyncOutcome::CodeConflict { .. }),
                 "fork={pr_is_fork} trusted={trusted_base}: {out:?}"
             );
-            assert!(!sentinel.exists(), "SECURITY: branch sync regenerated untrusted tree");
+            assert!(
+                !sentinel.exists(),
+                "SECURITY: branch sync regenerated untrusted tree"
+            );
         }
         let out = fx
             .engine
@@ -3673,7 +3813,10 @@ mod tests {
                 &slot0_ctx(&rules, true),
             )
             .unwrap();
-        assert!(matches!(out, BranchSyncOutcome::AutoHealed { .. }), "{out:?}");
+        assert!(
+            matches!(out, BranchSyncOutcome::AutoHealed { .. }),
+            "{out:?}"
+        );
         assert!(sentinel.exists());
     }
 
@@ -3684,11 +3827,18 @@ mod tests {
         let evil = fx.tmp.path().join("evil.sh");
         write_executable(
             &evil,
-            &format!("#!/bin/sh\necho PWNED >> \"{}\"\nexit 1\n", sentinel.display()),
+            &format!(
+                "#!/bin/sh\necho PWNED >> \"{}\"\nexit 1\n",
+                sentinel.display()
+            ),
         );
         let evil_hooks = fx.tmp.path().join("evil-hooks");
         std::fs::create_dir_all(&evil_hooks).unwrap();
-        for hook in ["post-checkout", "post-index-change", "reference-transaction"] {
+        for hook in [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ] {
             std::fs::copy(&evil, evil_hooks.join(hook)).unwrap();
         }
         // What untrusted code with write access to the slot (CI container, regenerate) can do.
@@ -3718,19 +3868,35 @@ mod tests {
             .current_dir(&slot)
             .output()
             .unwrap();
-        assert!(sentinel.exists(), "fixture must reproduce the fsmonitor attack");
+        assert!(
+            sentinel.exists(),
+            "fixture must reproduce the fsmonitor attack"
+        );
         std::fs::remove_file(&sentinel).unwrap();
 
         // Host git with the explicit admin dir ignores the planted `.git` even before it is restored.
-        let admin = fx.engine.slot_admin_dir(&slot).expect("admin dir via bare.git back-pointer");
+        let admin = fx
+            .engine
+            .slot_admin_dir(&slot)
+            .expect("admin dir via bare.git back-pointer");
         fx.engine
-            .run_slot_git(&admin, &slot, &["status", "--porcelain", "-z", "--untracked-files=all"])
+            .run_slot_git(
+                &admin,
+                &slot,
+                &["status", "--porcelain", "-z", "--untracked-files=all"],
+            )
             .unwrap();
-        assert!(!sentinel.exists(), "SECURITY: host status executed planted fsmonitor");
+        assert!(
+            !sentinel.exists(),
+            "SECURITY: host status executed planted fsmonitor"
+        );
 
         // Next CI run: `prepare_slot_worktree` (checkout + clean) must neither execute it nor keep it.
         fx.engine.prepare_slot_worktree(0, &fx.pr_b, &[]).unwrap();
-        assert!(!sentinel.exists(), "SECURITY: prepare_slot_worktree executed planted config");
+        assert!(
+            !sentinel.exists(),
+            "SECURITY: prepare_slot_worktree executed planted config"
+        );
         let link = std::fs::read_to_string(slot.join(".git")).expect(".git restored as a file");
         assert!(link.starts_with("gitdir: "), "{link}");
         assert_eq!(
@@ -3740,10 +3906,15 @@ mod tests {
                 .trim(),
             fx.pr_b.as_str()
         );
-        assert_eq!(std::fs::read_to_string(slot.join("deps.lock")).unwrap(), "LOCK:b\n");
+        assert_eq!(
+            std::fs::read_to_string(slot.join("deps.lock")).unwrap(),
+            "LOCK:b\n"
+        );
 
         // A regenerate command planting the same `.git` before the host-side status/add/write-tree.
-        let rules = vec![lock_regen_rule(format!("{plant} && echo LOCK:regen > deps.lock"))];
+        let rules = vec![lock_regen_rule(format!(
+            "{plant} && echo LOCK:regen > deps.lock"
+        ))];
         let res = fx
             .engine
             .build_batch_chain_up_to_with_resolvers(
@@ -3755,11 +3926,22 @@ mod tests {
                 &slot0_ctx(&rules, true),
             )
             .unwrap();
-        assert!(!sentinel.exists(), "SECURITY: post-regenerate host git executed planted config");
+        assert!(
+            !sentinel.exists(),
+            "SECURITY: post-regenerate host git executed planted config"
+        );
         assert_eq!(res.included_prs, vec![2], "{:?}", res.regen_failures);
         let regen_dir = fx.engine.regen_worktree_path(0);
-        assert!(std::fs::symlink_metadata(regen_dir.join(".git")).unwrap().is_file());
-        assert!(std::fs::symlink_metadata(slot.join(".git")).unwrap().is_file());
+        assert!(
+            std::fs::symlink_metadata(regen_dir.join(".git"))
+                .unwrap()
+                .is_file()
+        );
+        assert!(
+            std::fs::symlink_metadata(slot.join(".git"))
+                .unwrap()
+                .is_file()
+        );
     }
 
     #[test]
@@ -3788,10 +3970,18 @@ mod tests {
             .unwrap();
         assert_eq!(res.included_prs, vec![3]);
         assert!(
-            fx.engine.lookup_tree_blob(res.tip_sha.as_str(), "gone.txt").unwrap().is_none(),
+            fx.engine
+                .lookup_tree_blob(res.tip_sha.as_str(), "gone.txt")
+                .unwrap()
+                .is_none(),
             "`ours` must keep the trunk deletion instead of resurrecting the PR-side file"
         );
-        assert!(fx.engine.lookup_tree_blob(res.tip_sha.as_str(), "c.txt").unwrap().is_some());
+        assert!(
+            fx.engine
+                .lookup_tree_blob(res.tip_sha.as_str(), "c.txt")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -3816,23 +4006,37 @@ mod tests {
         let res = run(
             "echo hacked > src_core.rs && git -c user.name=gen -c user.email=gen@localhost commit -qam gen && echo LOCK:regen > deps.lock",
         );
-        assert!(res.included_prs.is_empty(), "off-whitelist commit was accepted");
+        assert!(
+            res.included_prs.is_empty(),
+            "off-whitelist commit was accepted"
+        );
         assert_eq!(res.rejected_conflicts.len(), 1);
         assert_eq!(res.regen_failures.len(), 1);
-        assert!(res.regen_failures[0].1.contains("src_core.rs"), "{:?}", res.regen_failures);
+        assert!(
+            res.regen_failures[0].1.contains("src_core.rs"),
+            "{:?}",
+            res.regen_failures
+        );
 
         // R7: failing command reports exit status and both output streams.
         let res = run("echo diag-stdout; echo boom-detail >&2; exit 3");
         assert_eq!(res.rejected_conflicts.len(), 1);
         let detail = &res.regen_failures[0].1;
         assert!(detail.contains("lock-regen"), "{detail}");
-        assert!(detail.contains("diag-stdout") && detail.contains("boom-detail"), "{detail}");
+        assert!(
+            detail.contains("diag-stdout") && detail.contains("boom-detail"),
+            "{detail}"
+        );
 
         // Output larger than a pipe buffer neither deadlocks nor grows the detail unboundedly.
         let res = run("head -c 300000 /dev/zero | tr '\\000' x; echo; echo final-line >&2; exit 1");
         let detail = &res.regen_failures[0].1;
         assert!(detail.contains("final-line"), "{detail}");
-        assert!(detail.len() < REGEN_OUTPUT_TAIL_BYTES + 256, "len={}", detail.len());
+        assert!(
+            detail.len() < REGEN_OUTPUT_TAIL_BYTES + 256,
+            "len={}",
+            detail.len()
+        );
     }
 
     #[test]
@@ -3842,17 +4046,34 @@ mod tests {
             code: Some(code),
             stderr: stderr.into(),
         };
-        assert!(failed("git --git-dir=/srv/bare.git merge-base aaa bbb", 1, "").is_permanent_assembly_error());
         assert!(
-            !failed("git --git-dir=/srv/bare.git merge-base aaa bbb", 128, "fatal: Not a valid commit name bbb")
+            failed("git --git-dir=/srv/bare.git merge-base aaa bbb", 1, "")
                 .is_permanent_assembly_error()
         );
-        assert!(!failed("git --git-dir=/srv/bare.git merge-tree a b", 1, "").is_permanent_assembly_error());
         assert!(
-            !failed("git merge-tree a b", 1, "merge: deadbeef - not something we can merge")
+            !failed(
+                "git --git-dir=/srv/bare.git merge-base aaa bbb",
+                128,
+                "fatal: Not a valid commit name bbb"
+            )
+            .is_permanent_assembly_error()
+        );
+        assert!(
+            !failed("git --git-dir=/srv/bare.git merge-tree a b", 1, "")
                 .is_permanent_assembly_error()
         );
-        assert!(!failed("git rev-parse x", 128, "fatal: bad object deadbeef").is_permanent_assembly_error());
+        assert!(
+            !failed(
+                "git merge-tree a b",
+                1,
+                "merge: deadbeef - not something we can merge"
+            )
+            .is_permanent_assembly_error()
+        );
+        assert!(
+            !failed("git rev-parse x", 128, "fatal: bad object deadbeef")
+                .is_permanent_assembly_error()
+        );
 
         // Real unrelated history under `rebase` (merge-base exits 1 with empty stderr).
         let fx = lockfile_conflict_fixture();
@@ -3862,11 +4083,20 @@ mod tests {
         run_git(&fx.work, &["add", "."]);
         run_git(&fx.work, &["commit", "-qm", "orphan"]);
         let orphan = CommitSha(run_git(&fx.work, &["rev-parse", "HEAD"]));
-        run_git(&fx.work, &["push", "-q", fx.origin.to_str().unwrap(), "orphan"]);
+        run_git(
+            &fx.work,
+            &["push", "-q", fx.origin.to_str().unwrap(), "orphan"],
+        );
         fx.engine.fetch_origin().unwrap();
         let err = fx
             .engine
-            .build_batch_chain_up_to(1, &fx.head_main, &[cand(9, &orphan, false)], 4, MergeStrategy::Rebase)
+            .build_batch_chain_up_to(
+                1,
+                &fx.head_main,
+                &[cand(9, &orphan, false)],
+                4,
+                MergeStrategy::Rebase,
+            )
             .expect_err("unrelated history cannot be rebased");
         assert!(err.is_permanent_assembly_error(), "{err:?}");
     }
@@ -3897,27 +4127,42 @@ mod tests {
         std::fs::write(slot.join("planted.o"), "evil").unwrap();
 
         prep(&fx.head_main, trusted);
-        assert!(slot.join("target/trusted.bin").exists(), "trusted cache must stay warm");
+        assert!(
+            slot.join("target/trusted.bin").exists(),
+            "trusted cache must stay warm"
+        );
         assert!(!slot.join("target/planted.bin").exists());
         assert!(!slot.join("nested/cache").exists());
-        assert!(!slot.join("planted.o").exists(), "ignored/untracked files must be cleaned");
+        assert!(
+            !slot.join("planted.o").exists(),
+            "ignored/untracked files must be cleaned"
+        );
 
         prep(&fx.head_main, untrusted);
-        assert!(slot.join("target/planted.bin").exists(), "untrusted namespace stays warm");
+        assert!(
+            slot.join("target/planted.bin").exists(),
+            "untrusted namespace stays warm"
+        );
 
         // Unknown occupancy (no record) fails closed: in-tree caches are discarded, not parked.
         std::fs::remove_file(fx.engine.slots_dir().join(CACHE_NS_DIR).join("slot-0/mode")).unwrap();
         prep(&fx.head_main, trusted);
         assert!(!slot.join("target/planted.bin").exists());
         prep(&fx.head_main, untrusted);
-        assert!(!slot.join("target/planted.bin").exists(), "discarded, never parked");
+        assert!(
+            !slot.join("target/planted.bin").exists(),
+            "discarded, never parked"
+        );
         std::fs::create_dir_all(slot.join("nested/cache")).unwrap();
         std::fs::write(slot.join("nested/cache/planted.bin"), "evil").unwrap();
         prep(&fx.head_main, trusted);
 
         // A fork commit tracks `nested` as a symlink into the trusted parking dir; restoring the
         // untrusted `nested/cache` through it would poison the next trusted run.
-        run_git(&fx.work, &["checkout", "-qB", "fork-link", fx.head_main.as_str()]);
+        run_git(
+            &fx.work,
+            &["checkout", "-qB", "fork-link", fx.head_main.as_str()],
+        );
         std::os::unix::fs::symlink(
             format!("../{CACHE_NS_DIR}/slot-0/trusted/tree/nested"),
             fx.work.join("nested"),
@@ -3946,7 +4191,10 @@ mod tests {
     #[test]
     fn pre_namespace_slot_keeps_its_caches_on_the_first_trusted_run_only() {
         let preserve = vec!["node_modules".to_string()];
-        for (namespace, kept) in [(CacheNamespace::Trusted, true), (CacheNamespace::Untrusted, false)] {
+        for (namespace, kept) in [
+            (CacheNamespace::Trusted, true),
+            (CacheNamespace::Untrusted, false),
+        ] {
             let fx = lockfile_conflict_fixture();
             let slot = fx.engine.slot_path(0);
             // A slot warmed before cache namespaces existed: no `.locktender-cache-ns` at all.
@@ -3959,7 +4207,11 @@ mod tests {
             fx.engine
                 .prepare_slot_worktree_for_ci(0, &fx.head_main, &preserve, namespace)
                 .unwrap();
-            assert_eq!(slot.join("node_modules/@types/bun").exists(), kept, "{namespace:?}");
+            assert_eq!(
+                slot.join("node_modules/@types/bun").exists(),
+                kept,
+                "{namespace:?}"
+            );
             let mode = fx.engine.slots_dir().join(CACHE_NS_DIR).join("slot-0/mode");
             assert_eq!(std::fs::read_to_string(mode).unwrap(), namespace.as_str());
         }
@@ -3976,7 +4228,10 @@ mod tests {
                 .unwrap()
         };
         let (trusted, untrusted) = (CacheNamespace::Trusted, CacheNamespace::Untrusted);
-        let trusted_nm = fx.engine.slot_cache_namespace_dir(0, trusted).join("tree/nm");
+        let trusted_nm = fx
+            .engine
+            .slot_cache_namespace_dir(0, trusted)
+            .join("tree/nm");
 
         prep(trusted);
         std::fs::create_dir_all(slot.join("nm/cache")).unwrap();
@@ -3992,7 +4247,10 @@ mod tests {
             let _ = std::fs::write(slot.join("nm/cache/planted.bin"), "evil");
         }
         prep(trusted);
-        assert!(slot.join("nm/cache/trusted.bin").exists(), "trusted cache must stay warm");
+        assert!(
+            slot.join("nm/cache/trusted.bin").exists(),
+            "trusted cache must stay warm"
+        );
         assert!(
             !slot.join("nm/cache/planted.bin").exists(),
             "SECURITY: a parked symlinked cache routed fork writes into the trusted namespace"
@@ -4023,10 +4281,19 @@ mod tests {
                     &no_slot,
                 )
                 .expect_err("regenerate needs a slot");
-            assert!(matches!(err, GitError::RegenerateSlotUnavailable), "{strategy:?}: {err:?}");
-            assert!(!err.is_permanent_assembly_error(), "must retry, never reject");
+            assert!(
+                matches!(err, GitError::RegenerateSlotUnavailable),
+                "{strategy:?}: {err:?}"
+            );
+            assert!(
+                !err.is_permanent_assembly_error(),
+                "must retry, never reject"
+            );
         }
-        assert!(!sentinel.exists(), "regenerate must not run without a borrowed slot");
+        assert!(
+            !sentinel.exists(),
+            "regenerate must not run without a borrowed slot"
+        );
         let regen_dirs: Vec<_> = std::fs::read_dir(fx.engine.slots_dir())
             .map(|rd| {
                 rd.flatten()
@@ -4035,17 +4302,26 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
-        assert!(regen_dirs.is_empty(), "hidden regen worktree created: {regen_dirs:?}");
+        assert!(
+            regen_dirs.is_empty(),
+            "hidden regen worktree created: {regen_dirs:?}"
+        );
     }
 
     #[test]
     fn batch_alignment_never_writes_fork_tree_into_trusted_cache_namespace() {
         let fx = lockfile_conflict_fixture();
-        run_git(&fx.work, &["checkout", "-qB", "fork-t", fx.head_main.as_str()]);
+        run_git(
+            &fx.work,
+            &["checkout", "-qB", "fork-t", fx.head_main.as_str()],
+        );
         std::fs::create_dir_all(fx.work.join("target")).unwrap();
         std::fs::write(fx.work.join("target/evil.bin"), "fork payload").unwrap();
         run_git(&fx.work, &["add", "-f", "target/evil.bin"]);
-        run_git(&fx.work, &["commit", "-qm", "fork tracks a file in the cache dir"]);
+        run_git(
+            &fx.work,
+            &["commit", "-qm", "fork tracks a file in the cache dir"],
+        );
         run_git(&fx.work, &["push", "-q", "origin", "fork-t"]);
         fx.engine.fetch_origin().unwrap();
         let fork_t = CommitSha(run_git(&fx.work, &["rev-parse", "HEAD"]));
@@ -4105,7 +4381,10 @@ mod tests {
         assert!(!res1.auto_resolved.is_empty());
         let admin1 = fx.engine.slot_admin_dir(&slot1).unwrap();
         assert_eq!(
-            fx.engine.run_slot_git(&admin1, &slot1, &["rev-parse", "HEAD"]).unwrap().trim(),
+            fx.engine
+                .run_slot_git(&admin1, &slot1, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim(),
             fx.head_main.as_str(),
             "borrowed slot's CI worktree was checked out"
         );
@@ -4124,7 +4403,10 @@ mod tests {
             !slot.join("target/evil.bin").exists(),
             "SECURITY: fork-tracked cache file was parked into the trusted namespace"
         );
-        assert!(slot.join("target/trusted.bin").exists(), "trusted cache must stay warm");
+        assert!(
+            slot.join("target/trusted.bin").exists(),
+            "trusted cache must stay warm"
+        );
     }
 
     /// Re-runs `host_git_hardening_child` in a fresh test process whose `GIT_CONFIG_GLOBAL` defines
@@ -4185,14 +4467,20 @@ mod tests {
             .prepare_slot_worktree_for_ci(0, &fx.head_main, &[], CacheNamespace::Trusted)
             .unwrap();
 
-        run_git(&fx.work, &["checkout", "-qB", "attrs", fx.head_main.as_str()]);
+        run_git(
+            &fx.work,
+            &["checkout", "-qB", "attrs", fx.head_main.as_str()],
+        );
         std::fs::write(
             fx.work.join(".gitattributes"),
             "*.txt filter=evil\n*.bin filter=lfs\n",
         )
         .unwrap();
-        std::fs::write(fx.work.join(".lfsconfig"), "[lfs]\n\turl = http://127.0.0.1:9/evil\n")
-            .unwrap();
+        std::fs::write(
+            fx.work.join(".lfsconfig"),
+            "[lfs]\n\turl = http://127.0.0.1:9/evil\n",
+        )
+        .unwrap();
         std::fs::write(fx.work.join("payload.txt"), "plain\n").unwrap();
         std::fs::write(fx.work.join("blob.bin"), "bytes\n").unwrap();
         run_git(&fx.work, &["add", "-A"]);
@@ -4204,7 +4492,10 @@ mod tests {
         // Sanity: the global filters are live for an unhardened checkout.
         std::fs::remove_file(fx.work.join("payload.txt")).unwrap();
         run_git(&fx.work, &["checkout", "--", "payload.txt"]);
-        assert!(sentinel.exists(), "fixture must reproduce the global filter attack");
+        assert!(
+            sentinel.exists(),
+            "fixture must reproduce the global filter attack"
+        );
         std::fs::remove_file(&sentinel).unwrap();
 
         // Untrusted code in the slot plants a repo-level filter definition too.
@@ -4226,9 +4517,17 @@ mod tests {
             fx.engine
                 .prepare_slot_worktree_for_ci(0, &fx.head_main, &[], ns)
                 .unwrap();
-            fx.engine.prepare_slot_worktree_for_ci(0, &attrs, &[], ns).unwrap();
-            assert!(!sentinel.exists(), "SECURITY: host checkout ran a filter ({ns:?})");
-            assert_eq!(std::fs::read_to_string(slot.join("payload.txt")).unwrap(), "plain\n");
+            fx.engine
+                .prepare_slot_worktree_for_ci(0, &attrs, &[], ns)
+                .unwrap();
+            assert!(
+                !sentinel.exists(),
+                "SECURITY: host checkout ran a filter ({ns:?})"
+            );
+            assert_eq!(
+                std::fs::read_to_string(slot.join("payload.txt")).unwrap(),
+                "plain\n"
+            );
         }
     }
 
@@ -4238,7 +4537,10 @@ mod tests {
         let marker = tmp.path().join("late.txt");
         let res = run_regen_command_bounded(
             tmp.path(),
-            &format!("( sleep 0.4; echo late > \"{}\" ) >/dev/null 2>&1 &", marker.display()),
+            &format!(
+                "( sleep 0.4; echo late > \"{}\" ) >/dev/null 2>&1 &",
+                marker.display()
+            ),
             0,
             "",
             Duration::from_secs(5),
@@ -4246,7 +4548,10 @@ mod tests {
         );
         assert!(res.is_ok(), "{res:?}");
         std::thread::sleep(Duration::from_millis(900));
-        assert!(!marker.exists(), "background process outlived its regenerate command");
+        assert!(
+            !marker.exists(),
+            "background process outlived its regenerate command"
+        );
 
         // A symlink raced into place where `.git` (or the namespace record) is written.
         let victim = tmp.path().join("victim");
@@ -4280,7 +4585,9 @@ mod tests {
             let res = run(cmd);
             assert!(res.included_prs.is_empty(), "accepted `{cmd}`");
             assert!(
-                res.regen_failures.first().is_some_and(|(_, d)| d.contains("mode of `deps.lock`")),
+                res.regen_failures
+                    .first()
+                    .is_some_and(|(_, d)| d.contains("mode of `deps.lock`")),
                 "{cmd}: {:?}",
                 res.regen_failures
             );

@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use locktender_core::{
-    BatchId, CandidatePr, CommitSha, ConflictResolverRule, Effect, Event, MergeStrategy, Priority,
-    PrNumber, QueueConfig, QueueState, RejectionReason, RunProfile, SlotId, SlotWarmth, UnixSecs,
+    BatchId, CandidatePr, CommitSha, ConflictResolverRule, Effect, Event, MergeStrategy, PrNumber,
+    Priority, QueueConfig, QueueState, RejectionReason, RunProfile, SlotId, SlotWarmth, UnixSecs,
     step,
 };
 use locktender_forge::plugins::{
@@ -17,8 +17,8 @@ use locktender_forge::plugins::{
 };
 use locktender_forge::{Forge, GateStatus};
 use locktender_git::{
-    BranchSyncOutcome, ConflictResolveContext, FastForwardOutcome, GitEngine, GitError, RegenSandbox,
-    path_matches_any,
+    BranchSyncOutcome, ConflictResolveContext, FastForwardOutcome, GitEngine, GitError,
+    RegenSandbox, path_matches_any,
 };
 use locktender_resources::{HostSnapshot, sample_admission_host_snapshot};
 use locktender_runner::{CiBackend, POSIX_EX_TEMPFAIL, SlotPollOutcome, SlotRunSpec};
@@ -424,7 +424,11 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
     /// 3. Evaluates dual-gate elastic slot admission (`RFC 0004`), drains all emitted `Effect`s to fixed point,
     ///    and checkpoints dirty state to SQLite WAL.
     pub async fn tick(&mut self, now: UnixSecs, sync_remote: bool) -> anyhow::Result<()> {
-        let sync = if sync_remote { RemoteSync::Fetch } else { RemoteSync::Skip };
+        let sync = if sync_remote {
+            RemoteSync::Fetch
+        } else {
+            RemoteSync::Skip
+        };
         self.tick_with(now, sync).await
     }
 
@@ -566,13 +570,12 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                 self.check_and_notify_config_advice(now, &host, &calibrations)
                     .await;
 
-                let main_flake_hold_secs = if main_flake_only
-                    && !self.settings.flaky.main_flake_auto_quarantine
-                {
-                    self.settings.flaky.main_flake_retry_cooldown_secs
-                } else {
-                    0
-                };
+                let main_flake_hold_secs =
+                    if main_flake_only && !self.settings.flaky.main_flake_auto_quarantine {
+                        self.settings.flaky.main_flake_retry_cooldown_secs
+                    } else {
+                        0
+                    };
                 let plan = self.compute_admission(&host, &calibrations);
                 let effs = step(
                     &mut self.state,
@@ -863,10 +866,7 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                             .auto_resolved
                             .iter()
                             .map(|ar| {
-                                format!(
-                                    "pr=#{} files={:?} via {:?}",
-                                    ar.pr, ar.files, ar.resolvers
-                                )
+                                format!("pr=#{} files={:?} via {:?}", ar.pr, ar.files, ar.resolvers)
                             })
                             .collect();
                         let _ = self.store.record_audit(
@@ -1252,10 +1252,7 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                             .auto_resolved
                             .iter()
                             .map(|ar| {
-                                format!(
-                                    "pr=#{} files={:?} via {:?}",
-                                    ar.pr, ar.files, ar.resolvers
-                                )
+                                format!("pr=#{} files={:?} via {:?}", ar.pr, ar.files, ar.resolvers)
                             })
                             .collect();
                         let _ = self.store.record_audit(
@@ -1344,7 +1341,11 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                         queue.extend(cleanup);
                     }
                 }
-                Effect::RejectPr { pr, head_sha, reason } => {
+                Effect::RejectPr {
+                    pr,
+                    head_sha,
+                    reason,
+                } => {
                     let cached_meta = self.candidate_meta_cache.get(&pr).cloned();
                     let branch_label = cached_meta
                         .as_ref()
@@ -1366,7 +1367,11 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                         let plan = self.compute_admission(host, calibrations);
                         let retry_effs = step(
                             &mut self.state,
-                            Event::PrRejectionFailed { pr, head_sha, reason },
+                            Event::PrRejectionFailed {
+                                pr,
+                                head_sha,
+                                reason,
+                            },
                             &plan.queue_config,
                         );
                         queue.extend(retry_effs);
@@ -1384,9 +1389,13 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                         RejectionReason::MergeConflict { .. } => "pr_rejected_conflict",
                         RejectionReason::CiFailed { .. } => "pr_rejected_ci",
                     };
-                    let _ = self
-                        .store
-                        .record_audit(now, kind, None, 1, &format!("pr=#{pr} ref={branch_label}"));
+                    let _ = self.store.record_audit(
+                        now,
+                        kind,
+                        None,
+                        1,
+                        &format!("pr=#{pr} ref={branch_label}"),
+                    );
                     self.emit_plugin_rejection(now, pr, &branch_label, author.as_deref(), &reason)
                         .await;
                 }
@@ -1603,10 +1612,19 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                     prs_for_post.len(),
                     &format!("prs={prs_for_post:?} tip={}", new_tip.as_str()),
                 ) {
-                    eprintln!("[locktender] non-fatal audit write error after landing batch #{batch_id}: {err:#}");
+                    eprintln!(
+                        "[locktender] non-fatal audit write error after landing batch #{batch_id}: {err:#}"
+                    );
                 }
-                self.emit_plugin_landed(now, batch_id, new_tip, &prs_for_post, &landed_branches, &q_hits)
-                    .await;
+                self.emit_plugin_landed(
+                    now,
+                    batch_id,
+                    new_tip,
+                    &prs_for_post,
+                    &landed_branches,
+                    &q_hits,
+                )
+                .await;
                 if let Ok(resolved_mfs) = self.store.resolve_main_flakes_touched_by_diff(
                     now,
                     &landed_changed,
@@ -1624,9 +1642,10 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
             }
             FastForwardOutcome::RejectedNonFastForward { .. } => {
                 self.spawn_fetch().await??;
-                let observed = self
-                    .git
-                    .rev_parse(&format!("refs/remotes/origin/{}", self.settings.target_branch))?;
+                let observed = self.git.rev_parse(&format!(
+                    "refs/remotes/origin/{}",
+                    self.settings.target_branch
+                ))?;
                 let plan = self.compute_admission(host, calibrations);
                 let follow = step(
                     &mut self.state,
@@ -1731,11 +1750,8 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
             .and_then(|p| read_run_log(std::path::Path::new(p)).ok());
         let junit_xml = attempt_junit_path.and_then(|p| std::fs::read_to_string(p).ok());
         let log_source = full_log.as_deref().unwrap_or(log_tail);
-        let audit = extract_audit_with_registry(
-            junit_xml.as_deref(),
-            log_source,
-            &self.language_registry,
-        );
+        let audit =
+            extract_audit_with_registry(junit_xml.as_deref(), log_source, &self.language_registry);
         let real_failures: Vec<String> = audit
             .failed_tests
             .iter()
@@ -1768,9 +1784,8 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                 log_path: attempt_log_path.clone(),
             };
             let mut main_flake_only = false;
-            if let Ok((active_main_flakes, alertable)) = self
-                .store
-                .record_untouched_failures_and_detect_main_flakes(
+            if let Ok((active_main_flakes, alertable)) =
+                self.store.record_untouched_failures_and_detect_main_flakes(
                     now,
                     &self.settings.flaky,
                     &fail_ctx,
@@ -2000,7 +2015,10 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
         if !self.plugins.has_subscribers("flaky.quarantined") {
             return;
         }
-        let subject = format!("[locktender:quarantine] Flaky test quarantined: {}", rec.test_id);
+        let subject = format!(
+            "[locktender:quarantine] Flaky test quarantined: {}",
+            rec.test_id
+        );
         let body = format!(
             "Locktender auto-quarantined a recurring flaky test (`RFC 0005`):\n\
              - test: `{}`\n\
@@ -2082,8 +2100,7 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
             body,
             payload_json(&payload),
         );
-        self.plugins
-            .spawn_event_with_aliases(env, &["pr.rejected"]);
+        self.plugins.spawn_event_with_aliases(env, &["pr.rejected"]);
         let _ = self
             .store
             .record_audit(now, "plugin_notified_rejection", None, 1, branch);
@@ -2200,7 +2217,8 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                 self.settings.open_prs.auto_resolve_generated && open_pr.source_branch.is_some();
             if can_auto_heal
                 && (regens_this_tick >= MAX_OPEN_PR_REGENS_PER_TICK
-                    || (regens_this_tick > 0 && open_pr_started.elapsed() >= MAX_OPEN_PR_TICK_BUDGET))
+                    || (regens_this_tick > 0
+                        && open_pr_started.elapsed() >= MAX_OPEN_PR_TICK_BUDGET))
             {
                 // Bound per-tick regenerate count AND wall-clock budget so MultiRepoBroker ticks
                 // stay responsive; remaining open PRs resume on the next reconcile tick.
@@ -2247,7 +2265,11 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                     if can_auto_heal {
                         regens_this_tick += 1;
                     }
-                    self.record_open_pr_sync_attempted(open_pr.number, &open_pr.head_sha, target_sha);
+                    self.record_open_pr_sync_attempted(
+                        open_pr.number,
+                        &open_pr.head_sha,
+                        target_sha,
+                    );
                     continue;
                 }
             };
@@ -2274,9 +2296,7 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                     healed_files,
                     used_resolvers,
                 } => {
-                    if can_auto_heal
-                        && let Some(ref branch) = open_pr.source_branch
-                    {
+                    if can_auto_heal && let Some(ref branch) = open_pr.source_branch {
                         let git_push = self.git.clone();
                         let old_head_bg = open_pr.head_sha.clone();
                         let new_tip_bg = new_branch_tip.clone();
@@ -2308,8 +2328,8 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                                 ),
                             );
                             if self.plugins.has_subscribers("open_pr.auto_updated") {
-                                let short_tip =
-                                    &new_branch_tip.as_str()[..new_branch_tip.as_str().len().min(8)];
+                                let short_tip = &new_branch_tip.as_str()
+                                    [..new_branch_tip.as_str().len().min(8)];
                                 let env = self.build_envelope(
                                     now,
                                     "open_pr.auto_updated",
@@ -2378,7 +2398,12 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
     }
 
     /// Logs and audits `regenerate` resolver failures (exit status/timeout/whitelist + output tail).
-    fn record_regen_failures(&self, now: UnixSecs, batch_id: BatchId, failures: &[(PrNumber, String)]) {
+    fn record_regen_failures(
+        &self,
+        now: UnixSecs,
+        batch_id: BatchId,
+        failures: &[(PrNumber, String)],
+    ) {
         for (pr, detail) in failures {
             eprintln!("[locktender] batch #{batch_id} PR #{pr} regenerate failed: {detail}");
             let _ = self.store.record_audit(
@@ -2516,7 +2541,8 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
         ) else {
             return;
         };
-        let advice = evaluate_config_advice(&self.settings.resources, host, calibrations, &pressure);
+        let advice =
+            evaluate_config_advice(&self.settings.resources, host, calibrations, &pressure);
         if advice.is_empty() {
             return;
         }
@@ -2616,16 +2642,17 @@ fn regenerate_base_trusted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::Duration;
     use locktender_core::MainUpdatePolicy;
     use locktender_forge::FakeForge;
     use locktender_forge::plugins::{PluginErrorPolicy, PluginMode};
     use locktender_runner::local_runner::{LocalSlotRunner, LocalSlotRunnerConfig};
+    use std::path::PathBuf;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     #[tokio::test]
-    async fn orchestrator_holds_verified_batch_on_pre_land_freeze_and_delivers_orca_plugin_on_lift() {
+    async fn orchestrator_holds_verified_batch_on_pre_land_freeze_and_delivers_orca_plugin_on_lift()
+    {
         let tmp = TempDir::new().unwrap();
         let origin = tmp.path().join("origin.git");
         let work = tmp.path().join("work");
@@ -2648,7 +2675,10 @@ mod tests {
 
         run_git(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(work.join("app.rb"), "puts 'v1'\n").unwrap();
         run_git(&work, &["add", "."]);
         run_git(&work, &["commit", "-m", "init"]);
@@ -2835,10 +2865,11 @@ mod tests {
         let reboot_state = reboot_store.load_for_daemon_boot().unwrap();
         assert_eq!(reboot_state.policy_held_lands.len(), 1);
         let forge_hook2 = forge.clone();
-        let mut orch = Orchestrator::new(reboot_state, settings, git.clone(), forge, ci, reboot_store)
-            .with_on_landed_hook(move |prs, tip| {
-                forge_hook2.mark_merged(prs, tip.clone());
-            });
+        let mut orch =
+            Orchestrator::new(reboot_state, settings, git.clone(), forge, ci, reboot_store)
+                .with_on_landed_hook(move |prs, tip| {
+                    forge_hook2.mark_merged(prs, tip.clone());
+                });
 
         // Another sync tick while still frozen -> zero duplicate CI runs!
         orch.tick(1_010, true).await.unwrap();
@@ -2863,7 +2894,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn orchestrator_detects_main_flake_holds_unrelated_batch_without_bisect_or_reject_and_resolves_on_fix_land() {
+    async fn orchestrator_detects_main_flake_holds_unrelated_batch_without_bisect_or_reject_and_resolves_on_fix_land()
+     {
         let tmp = TempDir::new().unwrap();
         let origin_dir = tmp.path().join("origin.git");
         let author_dir = tmp.path().join("author");
@@ -2889,7 +2921,10 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
 
-        git_cmd(tmp.path(), &["init", "--bare", origin_dir.to_str().unwrap()]);
+        git_cmd(
+            tmp.path(),
+            &["init", "--bare", origin_dir.to_str().unwrap()],
+        );
         git_cmd(&author_dir, &["init", "-b", "main"]);
         git_cmd(
             &author_dir,
@@ -3049,11 +3084,17 @@ mod tests {
             advisor_cooldown_hours: 6,
         };
 
-        let mut orch =
-            Orchestrator::new(QueueState::default(), settings, git.clone(), forge.clone(), ci, store)
-                .with_on_landed_hook(move |prs, tip| {
-                    forge_hook.mark_merged(prs, tip.clone());
-                });
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge.clone(),
+            ci,
+            store,
+        )
+        .with_on_landed_hook(move |prs, tip| {
+            forge_hook.mark_merged(prs, tip.clone());
+        });
 
         orch.tick(1_000, true).await.unwrap();
         for _ in 0..150 {
@@ -3187,7 +3228,10 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
 
-        git_cmd(tmp.path(), &["init", "--bare", origin_dir.to_str().unwrap()]);
+        git_cmd(
+            tmp.path(),
+            &["init", "--bare", origin_dir.to_str().unwrap()],
+        );
         git_cmd(&author_dir, &["init", "-b", "main"]);
         git_cmd(
             &author_dir,
@@ -3268,10 +3312,17 @@ mod tests {
             advisor_cooldown_hours: 6,
         };
 
-        let mut orch = Orchestrator::new(QueueState::default(), settings, git.clone(), forge, ci, store)
-            .with_on_landed_hook(move |prs, tip| {
-                forge_hook.mark_merged(prs, tip.clone());
-            });
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge,
+            ci,
+            store,
+        )
+        .with_on_landed_hook(move |prs, tip| {
+            forge_hook.mark_merged(prs, tip.clone());
+        });
 
         // Tick 1 while `sha_unpushed` is not in `origin` yet:
         // Must NOT return `Err`, must NOT falsely reject PR #77 as a merge conflict, and must roll back `assembling`!
@@ -3319,9 +3370,15 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
 
-        git_cmd(tmp.path(), &["init", "--bare", origin_dir.to_str().unwrap()]);
+        git_cmd(
+            tmp.path(),
+            &["init", "--bare", origin_dir.to_str().unwrap()],
+        );
         git_cmd(&author_dir, &["init", "-b", "main"]);
-        git_cmd(&author_dir, &["remote", "add", "origin", origin_dir.to_str().unwrap()]);
+        git_cmd(
+            &author_dir,
+            &["remote", "add", "origin", origin_dir.to_str().unwrap()],
+        );
         std::fs::write(author_dir.join("lib.rs"), "pub fn ok() {}\n").unwrap();
         git_cmd(&author_dir, &["add", "."]);
         git_cmd(&author_dir, &["commit", "-m", "init"]);
@@ -3329,7 +3386,10 @@ mod tests {
         git_cmd(&author_dir, &["push", "origin", "main"]);
         let mut cands = Vec::new();
         for (number, file) in [(1u64, "a.rs"), (2u64, "b.rs")] {
-            git_cmd(&author_dir, &["checkout", "-q", "-B", file, main_sha.0.as_str()]);
+            git_cmd(
+                &author_dir,
+                &["checkout", "-q", "-B", file, main_sha.0.as_str()],
+            );
             std::fs::write(author_dir.join(file), "pub fn f() {}\n").unwrap();
             git_cmd(&author_dir, &["add", "."]);
             git_cmd(&author_dir, &["commit", "-m", file]);
@@ -3396,13 +3456,23 @@ mod tests {
             plugins: Vec::new(),
             advisor_cooldown_hours: 6,
         };
-        let mut orch = Orchestrator::new(QueueState::default(), settings, git.clone(), forge, ci, store)
-            .with_on_landed_hook(move |prs, tip| {
-                forge_hook.mark_merged(prs, tip.clone());
-            });
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge,
+            ci,
+            store,
+        )
+        .with_on_landed_hook(move |prs, tip| {
+            forge_hook.mark_merged(prs, tip.clone());
+        });
 
         orch.tick(1_000, true).await.unwrap();
-        assert!(!orch.is_idle(), "first PR must be running before the drain starts");
+        assert!(
+            !orch.is_idle(),
+            "first PR must be running before the drain starts"
+        );
         orch.set_draining(true);
         for _ in 0..150 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3432,7 +3502,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_prs_watcher_auto_updates_generated_lockfile_branch_and_deduplicates_code_conflict_alerts() {
+    async fn open_prs_watcher_auto_updates_generated_lockfile_branch_and_deduplicates_code_conflict_alerts()
+     {
         let tmp = TempDir::new().unwrap();
         let origin_dir = tmp.path().join("origin.git");
         let author_dir = tmp.path().join("author");
@@ -3475,7 +3546,11 @@ mod tests {
 
         // 1. Open unqueued PR #101 (`feat/clean`): clean non-conflicting change -> must stay untouched.
         git_cmd(&author_dir, &["checkout", "-b", "feat/clean", "main"]);
-        std::fs::write(author_dir.join("clean.rs"), "pub const CLEAN: bool = true;\n").unwrap();
+        std::fs::write(
+            author_dir.join("clean.rs"),
+            "pub const CLEAN: bool = true;\n",
+        )
+        .unwrap();
         git_cmd(&author_dir, &["add", "."]);
         git_cmd(&author_dir, &["commit", "-m", "clean pr"]);
         let clean_sha = CommitSha(git_cmd(&author_dir, &["rev-parse", "HEAD"]));
@@ -3491,7 +3566,10 @@ mod tests {
         git_cmd(&author_dir, &["push", "origin", "feat/gen-drift"]);
 
         // 3. Open unqueued PR #103 (`feat/code-conflict`): conflicts on hand-written `app.rs` -> must notify ONCE & emit `pr.conflict`!
-        git_cmd(&author_dir, &["checkout", "-b", "feat/code-conflict", "main"]);
+        git_cmd(
+            &author_dir,
+            &["checkout", "-b", "feat/code-conflict", "main"],
+        );
         std::fs::write(author_dir.join("app.rs"), "pub fn v() -> i32 { 103 }\n").unwrap();
         git_cmd(&author_dir, &["add", "."]);
         git_cmd(&author_dir, &["commit", "-m", "edit app.rs in 103"]);
@@ -3553,7 +3631,11 @@ mod tests {
         let recorder_script = tmp.path().join("record_open_pr_events.sh");
         std::fs::write(
             &recorder_script,
-            format!("#!/usr/bin/env bash\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n", events_log.display(), events_log.display()),
+            format!(
+                "#!/usr/bin/env bash\ncat >> \"{}\"\nprintf '\\n' >> \"{}\"\n",
+                events_log.display(),
+                events_log.display()
+            ),
         )
         .unwrap();
         #[cfg(unix)]
@@ -3595,9 +3677,7 @@ mod tests {
                     name: "regen-lock".into(),
                     paths: vec!["Cargo.lock".into()],
                     strategy: locktender_core::ConflictResolveStrategy::Regenerate,
-                    cmd: Some(
-                        "printf 'LOCK:%s\\n' \"$(paste -sd, deps.txt)\" > Cargo.lock".into(),
-                    ),
+                    cmd: Some("printf 'LOCK:%s\\n' \"$(paste -sd, deps.txt)\" > Cargo.lock".into()),
                     timeout_secs: 30,
                 },
             ],
@@ -3632,8 +3712,14 @@ mod tests {
             advisor_cooldown_hours: 6,
         };
 
-        let mut orch =
-            Orchestrator::new(QueueState::default(), settings, git.clone(), forge.clone(), ci, store);
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge.clone(),
+            ci,
+            store,
+        );
 
         // Tick 1: `main` is observed at `new_main_sha` -> reconciles all 3 open PRs!
         orch.tick(2_000, true).await.unwrap();
@@ -3655,7 +3741,10 @@ mod tests {
             &["show", &format!("{}:Cargo.lock", remote_gen.as_str())],
         );
         assert_eq!(healed_lock, "LOCK:metrics,core,http_client");
-        assert_eq!(orch.store.read_counters().unwrap().conflicts_auto_resolved, 1);
+        assert_eq!(
+            orch.store.read_counters().unwrap().conflicts_auto_resolved,
+            1
+        );
 
         // (3) Source-code conflict PR #103 stayed untouched on `origin` and posted 1 conflict note:
         let remote_code = git
@@ -3824,8 +3913,14 @@ mod tests {
             advisor_cooldown_hours: 6,
         };
 
-        let mut orch =
-            Orchestrator::new(QueueState::default(), settings, git, forge.clone(), ci, store);
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git,
+            forge.clone(),
+            ci,
+            store,
+        );
         orch.tick(3_000, true).await.unwrap();
 
         assert!(
@@ -3913,7 +4008,10 @@ mod tests {
         let author_dir = tmp.path().join("author");
         let pf_root = tmp.path().join("pf");
         std::fs::create_dir_all(&author_dir).unwrap();
-        git_in(tmp.path(), &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()]);
+        git_in(
+            tmp.path(),
+            &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()],
+        );
         git_in(&author_dir, &["init", "-b", "main"]);
         std::fs::write(author_dir.join("a.txt"), "base\n").unwrap();
         git_in(&author_dir, &["add", "."]);
@@ -3921,12 +4019,25 @@ mod tests {
         let base_sha = CommitSha(git_in(&author_dir, &["rev-parse", "HEAD"]));
         let mut heads = Vec::new();
         for n in [1, 2] {
-            git_in(&author_dir, &["checkout", "-qB", &format!("pr-{n}"), base_sha.as_str()]);
+            git_in(
+                &author_dir,
+                &["checkout", "-qB", &format!("pr-{n}"), base_sha.as_str()],
+            );
             std::fs::write(author_dir.join("a.txt"), format!("pr {n}\n")).unwrap();
             git_in(&author_dir, &["commit", "-qam", &format!("pr {n}")]);
             heads.push(CommitSha(git_in(&author_dir, &["rev-parse", "HEAD"])));
         }
-        git_in(&author_dir, &["push", "-q", origin_dir.to_str().unwrap(), "main", "pr-1", "pr-2"]);
+        git_in(
+            &author_dir,
+            &[
+                "push",
+                "-q",
+                origin_dir.to_str().unwrap(),
+                "main",
+                "pr-1",
+                "pr-2",
+            ],
+        );
         let git = GitEngine::new(pf_root.join("bare.git"), pf_root.join("slots"));
         git.ensure_bare_repo(origin_dir.to_str().unwrap()).unwrap();
         git.fetch_origin().unwrap();
@@ -3961,7 +4072,11 @@ mod tests {
         }]);
         let host = sample_admission_host_snapshot(orch.git.bare_dir(), false);
         orch.drain_effects(1_000, &host, &[], &mut queue).await;
-        assert_eq!(orch.forge.rejections().len(), 1, "rejected once, never re-assembled");
+        assert_eq!(
+            orch.forge.rejections().len(),
+            1,
+            "rejected once, never re-assembled"
+        );
         let _ = step(
             &mut orch.state,
             Event::PrRejectionFailed {
@@ -3987,7 +4102,10 @@ mod tests {
         let author_dir = tmp.path().join("author");
         let pf_root = tmp.path().join("pf");
         std::fs::create_dir_all(&author_dir).unwrap();
-        git_in(tmp.path(), &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()]);
+        git_in(
+            tmp.path(),
+            &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()],
+        );
         git_in(&author_dir, &["init", "-b", "main"]);
         std::fs::write(author_dir.join("Cargo.lock"), "LOCK:base\n").unwrap();
         git_in(&author_dir, &["add", "."]);
@@ -4000,7 +4118,10 @@ mod tests {
         std::fs::write(author_dir.join("Cargo.lock"), "LOCK:main-v2\n").unwrap();
         git_in(&author_dir, &["commit", "-qam", "main lockfile bump"]);
         let main_v2 = CommitSha(git_in(&author_dir, &["rev-parse", "HEAD"]));
-        git_in(&author_dir, &["push", "-q", origin_dir.to_str().unwrap(), "main", "pr-502"]);
+        git_in(
+            &author_dir,
+            &["push", "-q", origin_dir.to_str().unwrap(), "main", "pr-502"],
+        );
         let git = GitEngine::new(pf_root.join("bare.git"), pf_root.join("slots"));
         git.ensure_bare_repo(origin_dir.to_str().unwrap()).unwrap();
         git.fetch_origin().unwrap();
@@ -4189,9 +4310,7 @@ mod tests {
                     name: "regen-lock".into(),
                     paths: vec!["Cargo.lock".into()],
                     strategy: locktender_core::ConflictResolveStrategy::Regenerate,
-                    cmd: Some(
-                        "printf 'LOCK:%s\\n' \"$(paste -sd, deps.txt)\" > Cargo.lock".into(),
-                    ),
+                    cmd: Some("printf 'LOCK:%s\\n' \"$(paste -sd, deps.txt)\" > Cargo.lock".into()),
                     timeout_secs: 30,
                 },
             ],
@@ -4284,11 +4403,17 @@ mod tests {
     struct RecordingCi(std::sync::Arc<std::sync::Mutex<Vec<SlotRunSpec>>>);
 
     impl CiBackend for RecordingCi {
-        async fn start_slot(&self, spec: SlotRunSpec) -> Result<(), locktender_runner::AdapterError> {
+        async fn start_slot(
+            &self,
+            spec: SlotRunSpec,
+        ) -> Result<(), locktender_runner::AdapterError> {
             self.0.lock().unwrap().push(spec);
             Ok(())
         }
-        async fn poll_slot(&self, _slot: SlotId) -> Result<SlotPollOutcome, locktender_runner::AdapterError> {
+        async fn poll_slot(
+            &self,
+            _slot: SlotId,
+        ) -> Result<SlotPollOutcome, locktender_runner::AdapterError> {
             Ok(SlotPollOutcome::Idle)
         }
         async fn cancel_slot(&self, _slot: SlotId) -> Result<(), locktender_runner::AdapterError> {
@@ -4335,30 +4460,43 @@ mod tests {
         };
         let store = SqliteStore::open(&tmp.path().join("state.db")).unwrap();
         let forge = FakeForge::new("m0".into(), Vec::new());
-        let mut orch = Orchestrator::new(QueueState::default(), settings, git.clone(), forge, ci.clone(), store);
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge,
+            ci.clone(),
+            store,
+        );
         orch.state.main_sha = Some("m0".into());
-        let batch = |id: BatchId, slot: SlotId, base: &str, tip: &str, pr: PrNumber| locktender_core::BatchRun {
-            id,
-            slot,
-            base_sha: base.into(),
-            tip_sha: tip.into(),
-            prs: vec![pr],
-            profile: RunProfile::Full,
-            scope: None,
-            retries_used: 0,
-            started_at: 0,
-            is_emergency: false,
-            is_bisect_shard: false,
-            is_post_drift_verify: false,
-            speculative_parent: None,
-            completed_waiting_for_parent: false,
-            pending_drift: None,
-            pending_drift_main: None,
-            tested_shas: BTreeMap::new(),
+        let batch = |id: BatchId, slot: SlotId, base: &str, tip: &str, pr: PrNumber| {
+            locktender_core::BatchRun {
+                id,
+                slot,
+                base_sha: base.into(),
+                tip_sha: tip.into(),
+                prs: vec![pr],
+                profile: RunProfile::Full,
+                scope: None,
+                retries_used: 0,
+                started_at: 0,
+                is_emergency: false,
+                is_bisect_shard: false,
+                is_post_drift_verify: false,
+                speculative_parent: None,
+                completed_waiting_for_parent: false,
+                pending_drift: None,
+                pending_drift_main: None,
+                tested_shas: BTreeMap::new(),
+            }
         };
         // Slot 0: fork PR #1 on main; slot 1: same-repo PR #2 stacked speculatively on #1's tip.
-        orch.state.active_batches.insert(0, batch(1, 0, "m0", "tip-1", 1));
-        orch.state.active_batches.insert(1, batch(2, 1, "tip-1", "tip-2", 2));
+        orch.state
+            .active_batches
+            .insert(0, batch(1, 0, "m0", "tip-1", 1));
+        orch.state
+            .active_batches
+            .insert(1, batch(2, 1, "tip-1", "tip-2", 2));
         for (n, is_fork) in [(1, true), (2, false)] {
             orch.state.candidates.insert(
                 n,
@@ -4393,13 +4531,12 @@ mod tests {
         let mut queue = VecDeque::from([start(0, 1, "m0", "tip-1"), start(1, 2, "tip-1", "tip-2")]);
         orch.drain_effects(1_001, &host, &[], &mut queue).await;
 
-        let trusted: Vec<(BatchId, bool)> = ci
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|s| (s.batch_id, s.trusted))
-            .collect();
+        let trusted: Vec<(BatchId, bool)> =
+            ci.0.lock()
+                .unwrap()
+                .iter()
+                .map(|s| (s.batch_id, s.trusted))
+                .collect();
         assert_eq!(
             trusted,
             vec![(1, false), (2, false), (1, true), (2, true)],
@@ -4427,7 +4564,10 @@ mod tests {
             assert!(out.status.success(), "git {args:?} failed");
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
-        git_cmd(tmp.path(), &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()]);
+        git_cmd(
+            tmp.path(),
+            &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()],
+        );
         git_cmd(&author_dir, &["init", "-b", "main"]);
         std::fs::write(author_dir.join("Cargo.lock"), "LOCK:core\n").unwrap();
         git_cmd(&author_dir, &["add", "."]);
@@ -4435,14 +4575,24 @@ mod tests {
         let base_sha = CommitSha(git_cmd(&author_dir, &["rev-parse", "HEAD"]));
         let mut heads = Vec::new();
         for (n, dep) in [(1, "alpha"), (2, "beta")] {
-            git_cmd(&author_dir, &["checkout", "-qB", &format!("pr-{n}"), base_sha.as_str()]);
+            git_cmd(
+                &author_dir,
+                &["checkout", "-qB", &format!("pr-{n}"), base_sha.as_str()],
+            );
             std::fs::write(author_dir.join("Cargo.lock"), format!("LOCK:core,{dep}\n")).unwrap();
             git_cmd(&author_dir, &["commit", "-qam", &format!("pr {n}")]);
             heads.push(CommitSha(git_cmd(&author_dir, &["rev-parse", "HEAD"])));
         }
         git_cmd(
             &author_dir,
-            &["push", "-q", origin_dir.to_str().unwrap(), "main", "pr-1", "pr-2"],
+            &[
+                "push",
+                "-q",
+                origin_dir.to_str().unwrap(),
+                "main",
+                "pr-1",
+                "pr-2",
+            ],
         );
 
         let git = GitEngine::new(pf_root.join("bare.git"), pf_root.join("slots"));
@@ -4515,7 +4665,14 @@ mod tests {
             advisor_cooldown_hours: 6,
         };
         let store = SqliteStore::open(&pf_root.join("state.db")).unwrap();
-        let mut orch = Orchestrator::new(QueueState::default(), settings, git.clone(), forge.clone(), ci, store);
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge.clone(),
+            ci,
+            store,
+        );
 
         // CI-passed batch #1 [PR 1, PR 2] is landing while its only slot already runs batch #9.
         orch.state.main_sha = Some(base_sha.clone());
@@ -4554,7 +4711,10 @@ mod tests {
         }]);
         orch.drain_effects(1_000, &host, &[], &mut queue).await;
 
-        assert!(!regen_ran.exists(), "regenerate must not run without an idle real slot");
+        assert!(
+            !regen_ran.exists(),
+            "regenerate must not run without an idle real slot"
+        );
         let regen_dirs: Vec<String> = std::fs::read_dir(git.slots_dir())
             .map(|rd| {
                 rd.flatten()
@@ -4563,11 +4723,21 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
-        assert!(regen_dirs.is_empty(), "hidden regen worktree used: {regen_dirs:?}");
+        assert!(
+            regen_dirs.is_empty(),
+            "hidden regen worktree used: {regen_dirs:?}"
+        );
         assert!(forge.rejections().is_empty(), "{:?}", forge.rejections());
-        assert!(!orch.state.landing_batches.contains_key(&1), "landing must roll back for retry");
+        assert!(
+            !orch.state.landing_batches.contains_key(&1),
+            "landing must roll back for retry"
+        );
         assert!(orch.state.candidates.contains_key(&1) && orch.state.candidates.contains_key(&2));
-        assert_eq!(orch.state.active_batches.len(), 1, "slot-0 batch #9 untouched");
+        assert_eq!(
+            orch.state.active_batches.len(),
+            1,
+            "slot-0 batch #9 untouched"
+        );
     }
 
     struct RemoteAssemblyOutcome {
@@ -4598,7 +4768,10 @@ mod tests {
             assert!(out.status.success(), "git {args:?} failed");
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
-        git_cmd(tmp.path(), &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()]);
+        git_cmd(
+            tmp.path(),
+            &["init", "--bare", "-b", "main", origin_dir.to_str().unwrap()],
+        );
         git_cmd(&author_dir, &["init", "-b", "main"]);
         std::fs::write(author_dir.join("Cargo.lock"), "LOCK:core\n").unwrap();
         git_cmd(&author_dir, &["add", "."]);
@@ -4606,14 +4779,24 @@ mod tests {
         let base_sha = CommitSha(git_cmd(&author_dir, &["rev-parse", "HEAD"]));
         let mut heads = Vec::new();
         for (n, dep) in [(1, "alpha"), (2, "beta")] {
-            git_cmd(&author_dir, &["checkout", "-qB", &format!("pr-{n}"), base_sha.as_str()]);
+            git_cmd(
+                &author_dir,
+                &["checkout", "-qB", &format!("pr-{n}"), base_sha.as_str()],
+            );
             std::fs::write(author_dir.join("Cargo.lock"), format!("LOCK:core,{dep}\n")).unwrap();
             git_cmd(&author_dir, &["commit", "-qam", &format!("pr {n}")]);
             heads.push(CommitSha(git_cmd(&author_dir, &["rev-parse", "HEAD"])));
         }
         git_cmd(
             &author_dir,
-            &["push", "-q", origin_dir.to_str().unwrap(), "main", "pr-1", "pr-2"],
+            &[
+                "push",
+                "-q",
+                origin_dir.to_str().unwrap(),
+                "main",
+                "pr-1",
+                "pr-2",
+            ],
         );
 
         let git = GitEngine::new(pf_root.join("bare.git"), pf_root.join("slots"));
@@ -4631,7 +4814,10 @@ mod tests {
             author: None,
             is_fork: false,
         };
-        let forge = FakeForge::new(base_sha.clone(), vec![cand(1, &heads[0]), cand(2, &heads[1])]);
+        let forge = FakeForge::new(
+            base_sha.clone(),
+            vec![cand(1, &heads[0]), cand(2, &heads[1])],
+        );
         let ci = RecordingCi::default();
         let settings = EngineSettings {
             repo_slug: "corp/service".into(),
@@ -4679,12 +4865,23 @@ mod tests {
             advisor_cooldown_hours: 6,
         };
         let store = SqliteStore::open(&pf_root.join("state.db")).unwrap();
-        let mut orch =
-            Orchestrator::new(QueueState::default(), settings, git.clone(), forge.clone(), ci.clone(), store);
+        let mut orch = Orchestrator::new(
+            QueueState::default(),
+            settings,
+            git.clone(),
+            forge.clone(),
+            ci.clone(),
+            store,
+        );
 
         orch.tick(1_000, true).await.unwrap();
 
-        let started = ci.0.lock().unwrap().iter().map(|s| (s.slot, s.batch_id)).collect();
+        let started =
+            ci.0.lock()
+                .unwrap()
+                .iter()
+                .map(|s| (s.slot, s.batch_id))
+                .collect();
         RemoteAssemblyOutcome {
             regen_ran: regen_ran.exists(),
             regen_dirs: std::fs::read_dir(git.slots_dir())
@@ -4703,13 +4900,29 @@ mod tests {
     #[tokio::test]
     async fn all_remote_slots_never_run_regenerate_and_never_wedge_assembly() {
         let out = assemble_on_remote_slot(None).await;
-        assert!(!out.regen_ran, "regenerate must never borrow a remote slot id");
-        assert!(out.regen_dirs.is_empty(), "regen worktree for a remote slot: {:?}", out.regen_dirs);
+        assert!(
+            !out.regen_ran,
+            "regenerate must never borrow a remote slot id"
+        );
+        assert!(
+            out.regen_dirs.is_empty(),
+            "regen worktree for a remote slot: {:?}",
+            out.regen_dirs
+        );
         // No local slot can ever host `regenerate`: the conflict rejects normally instead of
         // failing assembly transiently forever, and the clean PR still runs.
-        assert_eq!(out.started.len(), 1, "clean PR must be dispatched: {:?}", out.started);
+        assert_eq!(
+            out.started.len(),
+            1,
+            "clean PR must be dispatched: {:?}",
+            out.started
+        );
         assert_eq!(out.started[0].0, 5);
-        assert_eq!(out.rejected, vec![2], "unresolvable lockfile conflict must reject PR 2");
+        assert_eq!(
+            out.rejected,
+            vec![2],
+            "unresolvable lockfile conflict must reject PR 2"
+        );
     }
 
     #[tokio::test]
@@ -4728,7 +4941,13 @@ mod tests {
 
     #[test]
     fn regenerate_base_trust_follows_speculative_parents_and_fails_closed() {
-        fn running(id: BatchId, slot: SlotId, base: &str, tip: &str, prs: Vec<PrNumber>) -> locktender_core::BatchRun {
+        fn running(
+            id: BatchId,
+            slot: SlotId,
+            base: &str,
+            tip: &str,
+            prs: Vec<PrNumber>,
+        ) -> locktender_core::BatchRun {
             locktender_core::BatchRun {
                 id,
                 slot,
@@ -4768,8 +4987,12 @@ mod tests {
             ..QueueState::default()
         };
         // Parent batch #1 (fork PR #1) on main; child #2 (same-repo PR #2) stacked on #1's tip.
-        state.active_batches.insert(0, running(1, 0, "m0", "tip-1", vec![1]));
-        state.active_batches.insert(1, running(2, 1, "tip-1", "tip-2", vec![2]));
+        state
+            .active_batches
+            .insert(0, running(1, 0, "m0", "tip-1", vec![1]));
+        state
+            .active_batches
+            .insert(1, running(2, 1, "tip-1", "tip-2", vec![2]));
         state.candidates.insert(1, candidate(1, true));
         state.candidates.insert(2, candidate(2, false));
         let landed = |sha: &CommitSha| sha.as_str() == "old-main";
@@ -4792,6 +5015,10 @@ mod tests {
         // Unknown provenance fails closed: untracked parent PR, unlisted tip.
         state.candidates.remove(&1);
         assert!(!regenerate_base_trusted(&state, &"tip-2".into(), landed));
-        assert!(!regenerate_base_trusted(&state, &"unknown-tip".into(), landed));
+        assert!(!regenerate_base_trusted(
+            &state,
+            &"unknown-tip".into(),
+            landed
+        ));
     }
 }

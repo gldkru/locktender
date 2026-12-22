@@ -213,10 +213,22 @@ impl Forge for RuntimeForge {
         strategy: MergeStrategy,
     ) -> Result<(), AdapterError> {
         match self {
-            Self::Git(f) => f.finalize_linear_landed_prs(prs, landed_tip, strategy).await,
-            Self::GitHub(f) => f.finalize_linear_landed_prs(prs, landed_tip, strategy).await,
-            Self::GitLab(f) => f.finalize_linear_landed_prs(prs, landed_tip, strategy).await,
-            Self::External(f) => f.finalize_linear_landed_prs(prs, landed_tip, strategy).await,
+            Self::Git(f) => {
+                f.finalize_linear_landed_prs(prs, landed_tip, strategy)
+                    .await
+            }
+            Self::GitHub(f) => {
+                f.finalize_linear_landed_prs(prs, landed_tip, strategy)
+                    .await
+            }
+            Self::GitLab(f) => {
+                f.finalize_linear_landed_prs(prs, landed_tip, strategy)
+                    .await
+            }
+            Self::External(f) => {
+                f.finalize_linear_landed_prs(prs, landed_tip, strategy)
+                    .await
+            }
         }
     }
 

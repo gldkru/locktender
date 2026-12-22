@@ -123,7 +123,10 @@ impl ExternalCiBackend {
             .env("LOCKTENDER_SLOT_ID", spec.slot.to_string())
             .env("LOCKTENDER_BATCH_ID", spec.batch_id.to_string())
             .env("LOCKTENDER_PROFILE", profile_label)
-            .env("LOCKTENDER_SCOPE", spec.scope.as_deref().unwrap_or("global"))
+            .env(
+                "LOCKTENDER_SCOPE",
+                spec.scope.as_deref().unwrap_or("global"),
+            )
             .env("LOCKTENDER_BASE_SHA", spec.base_sha.as_str())
             .env("LOCKTENDER_COMMIT_SHA", spec.commit_sha.as_str())
             .env("LOCKTENDER_ATTEMPT", spec.attempt.to_string())
@@ -151,9 +154,9 @@ impl ExternalCiBackend {
         cmd.process_group(0);
         cmd.kill_on_drop(true);
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AdapterError::Runner(format!("external_ci hook `{cmd_str}` spawn failed: {e}")))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AdapterError::Runner(format!("external_ci hook `{cmd_str}` spawn failed: {e}"))
+        })?;
         let pgid = child.id();
         if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, child.stdin.take()) {
             let _ = stdin.write_all(bytes).await;
@@ -174,7 +177,9 @@ impl ExternalCiBackend {
                 )));
             }
         }
-        .map_err(|e| AdapterError::Runner(format!("external_ci hook `{cmd_str}` wait error: {e}")))?;
+        .map_err(|e| {
+            AdapterError::Runner(format!("external_ci hook `{cmd_str}` wait error: {e}"))
+        })?;
 
         Ok((
             out.status.code(),
@@ -427,7 +432,10 @@ mod tests {
 
         run_git(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(work.join("Jenkinsfile"), "pipeline {}\n").unwrap();
         run_git(&work, &["add", "."]);
         run_git(&work, &["commit", "-m", "init"]);
@@ -449,7 +457,8 @@ mod tests {
                 cleanup_staging_ref: true,
                 poll_interval_secs: 0,
                 hook_timeout_secs: 10,
-                start_cmd: "echo jenkins-job-${LOCKTENDER_BATCH_ID}-slot-${LOCKTENDER_SLOT_ID}".into(),
+                start_cmd: "echo jenkins-job-${LOCKTENDER_BATCH_ID}-slot-${LOCKTENDER_SLOT_ID}"
+                    .into(),
                 poll_cmd: format!(
                     "FLAG=\"{}/${{LOCKTENDER_EXTERNAL_RUN_ID}}\"; \
                      if [ ! -f \"$FLAG\" ]; then touch \"$FLAG\"; exit 10; fi; \

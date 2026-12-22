@@ -417,9 +417,8 @@ mod tests {
         assert_eq!(prog.estimated_total, 8);
         assert!(!prog.failed);
 
-        let failed_log = format!(
-            "{log}✗ [locktender:stage] Database persistence & migration checks (41.00s)\n"
-        );
+        let failed_log =
+            format!("{log}✗ [locktender:stage] Database persistence & migration checks (41.00s)\n");
         let failed =
             parse_slot_stage_from_log_with_config(&failed_log, RunProfile::Full, &cfg).unwrap();
         assert!(failed.failed);

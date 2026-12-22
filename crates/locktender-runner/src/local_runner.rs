@@ -18,12 +18,12 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
+use crate::{AdapterError, CiBackend, SlotPollOutcome, SlotRunMetrics, SlotRunSpec};
 pub use locktender_resources::host_probe::systemd_user_scope_available;
 use locktender_resources::host_probe::{
     HostSnapshot, kill_cgroup_scope, resolve_pid_cgroup_scope_dir, sample_admission_host_snapshot,
     sample_cgroup_memory_mb, sample_pgid_rss_mb,
 };
-use crate::{AdapterError, CiBackend, SlotPollOutcome, SlotRunMetrics, SlotRunSpec};
 
 pub(crate) const RING_CAPACITY_BYTES: usize = 8192;
 pub(crate) const TAIL_MAX_LINES: usize = 80;
@@ -156,7 +156,11 @@ impl LocalSlotRunner {
 /// Kills every process of a slot's transient `.scope` (including `setsid` escapees). When the
 /// scope's cgroup dir was never resolved (a sub-second run exits before the first sample sees
 /// `systemd-run` move into its scope), falls back to `systemctl --user kill` by unit name.
-async fn kill_slot_scope(scope_dir: Option<PathBuf>, scope_unit: Option<&str>, systemctl_bin: &str) {
+async fn kill_slot_scope(
+    scope_dir: Option<PathBuf>,
+    scope_unit: Option<&str>,
+    systemctl_bin: &str,
+) {
     if let Some(dir) = scope_dir {
         kill_cgroup_scope(&dir);
     } else if let Some(unit) = scope_unit {
@@ -209,7 +213,10 @@ impl CiBackend for LocalSlotRunner {
         let sha = spec.commit_sha.clone();
         let slot_id = spec.slot;
         let namespace = CacheNamespace::from_trusted(spec.trusted);
-        let cache_dir = self.git.slot_cache_namespace_dir(slot_id, namespace).join("cache");
+        let cache_dir = self
+            .git
+            .slot_cache_namespace_dir(slot_id, namespace)
+            .join("cache");
 
         let (slot_dir, detected_warmth) = tokio::task::spawn_blocking(move || {
             let dir = git.prepare_slot_worktree_for_ci(slot_id, &sha, &preserve, namespace)?;
@@ -221,21 +228,25 @@ impl CiBackend for LocalSlotRunner {
         .map_err(|e| AdapterError::Runner(format!("prepare_slot_worktree failed: {e}")))?;
 
         // Prefer physical disk truth if either caller or disk saw Cold cache state.
-        let effective_warmth = if detected_warmth == SlotWarmth::Cold || spec.warmth == SlotWarmth::Cold {
-            detected_warmth
-        } else {
-            SlotWarmth::Warm
-        };
+        let effective_warmth =
+            if detected_warmth == SlotWarmth::Cold || spec.warmth == SlotWarmth::Cold {
+                detected_warmth
+            } else {
+                SlotWarmth::Warm
+            };
 
         std::fs::create_dir_all(&self.cfg.logs_dir)
             .map_err(|e| AdapterError::Runner(format!("mkdir logs_dir failed: {e}")))?;
         std::fs::create_dir_all(&cache_dir)
             .map_err(|e| AdapterError::Runner(format!("mkdir cache namespace failed: {e}")))?;
 
-        let cmd_str = spec.cmd_override.clone().unwrap_or_else(|| match spec.profile {
-            RunProfile::Full => self.cfg.full_cmd.clone(),
-            RunProfile::Fast => self.cfg.fast_cmd.clone(),
-        });
+        let cmd_str = spec
+            .cmd_override
+            .clone()
+            .unwrap_or_else(|| match spec.profile {
+                RunProfile::Full => self.cfg.full_cmd.clone(),
+                RunProfile::Fast => self.cfg.fast_cmd.clone(),
+            });
         let scope_label = spec.scope.as_deref().unwrap_or("global");
         let profile_label = match spec.profile {
             RunProfile::Full => "full",
@@ -291,7 +302,8 @@ impl CiBackend for LocalSlotRunner {
             cmd.env_clear();
             for (key, val) in std::env::vars_os() {
                 if key.to_str().is_some_and(|k| {
-                    crate::is_untrusted_safe_env(k) || crate::UNTRUSTED_HOST_PROCESS_ENV.contains(&k)
+                    crate::is_untrusted_safe_env(k)
+                        || crate::UNTRUSTED_HOST_PROCESS_ENV.contains(&k)
                 }) {
                     cmd.env(key, val);
                 }
@@ -708,7 +720,10 @@ mod tests {
 
         run(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         run(&work, &["init", "-b", "main"]);
-        run(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(work.join("hello.txt"), "world\n").unwrap();
         run(&work, &["add", "."]);
         run(&work, &["commit", "-m", "init"]);
@@ -779,13 +794,19 @@ mod tests {
         let (ok, log) = run_to_end(&runner, spec(2, false, fork_build)).await;
         assert!(ok, "{log}");
         let untrusted_cache = slots_dir.join(".locktender-cache-ns/slot-0/untrusted/cache/payload");
-        assert!(untrusted_cache.exists(), "untrusted run must get the separate cache path");
+        assert!(
+            untrusted_cache.exists(),
+            "untrusted run must get the separate cache path"
+        );
 
         let trusted_check = "set -e; test ! -e target/build-script-payload; test ! -e planted.o; \
             test ! -e \"$LOCKTENDER_CACHE_DIR/payload\"; test -f target/trusted.rlib; test -f \"$LOCKTENDER_CACHE_DIR/trusted.bin\"; \
             echo TRUSTED_CLEAN";
         let (ok, log) = run_to_end(&runner, spec(3, true, trusted_check)).await;
-        assert!(ok && log.contains("TRUSTED_CLEAN"), "trusted run saw untrusted artifacts: {log}");
+        assert!(
+            ok && log.contains("TRUSTED_CLEAN"),
+            "trusted run saw untrusted artifacts: {log}"
+        );
     }
 
     fn local_cfg(tmp: &TempDir) -> LocalSlotRunnerConfig {
@@ -799,7 +820,13 @@ mod tests {
         }
     }
 
-    fn cmd_spec(sha: &CommitSha, batch_id: BatchId, attempt: u32, trusted: bool, cmd: &str) -> SlotRunSpec {
+    fn cmd_spec(
+        sha: &CommitSha,
+        batch_id: BatchId,
+        attempt: u32,
+        trusted: bool,
+        cmd: &str,
+    ) -> SlotRunSpec {
         SlotRunSpec {
             slot: 0,
             batch_id,
@@ -817,7 +844,10 @@ mod tests {
         }
     }
 
-    async fn run_for_metrics(runner: &LocalSlotRunner, spec: SlotRunSpec) -> (bool, String, SlotRunMetrics) {
+    async fn run_for_metrics(
+        runner: &LocalSlotRunner,
+        spec: SlotRunSpec,
+    ) -> (bool, String, SlotRunMetrics) {
         let slot = spec.slot;
         runner.start_slot(spec).await.unwrap();
         loop {
@@ -852,7 +882,10 @@ mod tests {
             test -z \"${LOCKTENDER_R5_LOCAL_TEST_WEBHOOK_SECRET+x}\" && test -n \"$PATH\" && \
             test \"$LOCKTENDER_TRUSTED\" = 0 && test \"$LOCKTENDER_SLOT_ID\" = 0 && echo FORK_ENV_CLEAN";
         let (ok, log) = run_to_end(&runner, cmd_spec(&sha, 2, 0, false, fork)).await;
-        assert!(ok && log.contains("FORK_ENV_CLEAN"), "untrusted run saw a daemon secret: {log}");
+        assert!(
+            ok && log.contains("FORK_ENV_CLEAN"),
+            "untrusted run saw a daemon secret: {log}"
+        );
     }
 
     #[tokio::test]
@@ -864,7 +897,11 @@ mod tests {
                 avail_ram_mb: 9_000,
                 load1: 0.5,
                 // Host-wide PSI inflated by throttled sibling slices vs. Locktender's own cgroup.
-                cpu_psi_pct: if slots_run_in_daemon_cgroup { 7.0 } else { 93.0 },
+                cpu_psi_pct: if slots_run_in_daemon_cgroup {
+                    7.0
+                } else {
+                    93.0
+                },
                 mem_psi_pct: 0.0,
                 free_disk_gb: 100.0,
                 ram_is_estimated: false,
@@ -875,7 +912,10 @@ mod tests {
         let (git, sha) = init_repo(&tmp);
         let runner = LocalSlotRunner::new(git, local_cfg(&tmp)).with_host_probe(probe);
 
-        runner.start_slot(cmd_spec(&sha, 1, 0, true, "sleep 0.3")).await.unwrap();
+        runner
+            .start_slot(cmd_spec(&sha, 1, 0, true, "sleep 0.3"))
+            .await
+            .unwrap();
         assert_eq!(runner.slot_start_avail_ram_mb(0), Some(9_000));
         let (ok, log, m) = loop {
             match runner.poll_slot(0).await.unwrap() {
@@ -889,7 +929,10 @@ mod tests {
             }
         };
         assert!(ok, "{log}");
-        assert_eq!(m.peak_cpu_psi_pct, 7.0, "resource sample must use the admission CPU signal");
+        assert_eq!(
+            m.peak_cpu_psi_pct, 7.0,
+            "resource sample must use the admission CPU signal"
+        );
         assert_eq!(runner.slot_start_avail_ram_mb(0), None);
     }
 
@@ -909,13 +952,24 @@ mod tests {
         );
         let (ok, log, m) = run_for_metrics(&runner, cmd_spec(&sha, 5, 0, false, &plant)).await;
         assert!(ok, "{log}");
-        assert_eq!(m.junit_path, None, "a JUnit symlink to /dev/zero must not reach the daemon");
+        assert_eq!(
+            m.junit_path, None,
+            "a JUnit symlink to /dev/zero must not reach the daemon"
+        );
 
-        let (ok, log, m) = run_for_metrics(&runner, cmd_spec(&sha, 5, 1, false, "echo SECOND_ATTEMPT")).await;
+        let (ok, log, m) =
+            run_for_metrics(&runner, cmd_spec(&sha, 5, 1, false, "echo SECOND_ATTEMPT")).await;
         assert!(ok, "{log}");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "ORIGINAL\n");
-        assert_eq!(m.log_path.as_deref().map(std::path::Path::new), Some(logs_dir.join("batch-5-slot-0-try-1.log").as_path()));
-        assert!(std::fs::read_to_string(logs_dir.join("batch-5-slot-0-try-1.log")).unwrap().contains("SECOND_ATTEMPT"));
+        assert_eq!(
+            m.log_path.as_deref().map(std::path::Path::new),
+            Some(logs_dir.join("batch-5-slot-0-try-1.log").as_path())
+        );
+        assert!(
+            std::fs::read_to_string(logs_dir.join("batch-5-slot-0-try-1.log"))
+                .unwrap()
+                .contains("SECOND_ATTEMPT")
+        );
     }
 
     #[tokio::test]
@@ -923,12 +977,21 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let args_log = tmp.path().join("systemctl.args");
         let fake = tmp.path().join("fake-systemctl.sh");
-        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" > '{}'\n", args_log.display())).unwrap();
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\necho \"$*\" > '{}'\n", args_log.display()),
+        )
+        .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        kill_slot_scope(None, Some("locktender-slot-0-b1-t0-42.scope"), fake.to_str().unwrap()).await;
+        kill_slot_scope(
+            None,
+            Some("locktender-slot-0-b1-t0-42.scope"),
+            fake.to_str().unwrap(),
+        )
+        .await;
         assert_eq!(
             std::fs::read_to_string(&args_log).unwrap().trim(),
             "--user kill --signal=SIGKILL -- locktender-slot-0-b1-t0-42.scope"
@@ -1042,7 +1105,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let still_alive = unsafe { libc::kill(grandchild_pid, 0) == 0 };
-        assert!(!still_alive, "grandchild process must be terminated with -pgid");
+        assert!(
+            !still_alive,
+            "grandchild process must be terminated with -pgid"
+        );
 
         // Regression test for Defect #5 (`server & tests` holding stdout open after leader exits):
         // Spawn a command whose leader exits 0 while a background child inherits stdout and sleeps 30s!

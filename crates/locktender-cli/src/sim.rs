@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::ensure;
 use locktender_core::{
-    AdapterError, CandidatePr, CommitSha, MainUpdatePolicy, MergeStrategy, Priority, PrNumber,
+    AdapterError, CandidatePr, CommitSha, MainUpdatePolicy, MergeStrategy, PrNumber, Priority,
     QueueConfig, QueueState, RejectionReason, SlotId,
 };
 use locktender_forge::{FakeForge, Forge};
@@ -144,7 +144,10 @@ pub async fn run_battle_simulation(params: SimParams) -> anyhow::Result<SimRepor
     std::fs::create_dir_all(&author_work)?;
     std::fs::create_dir_all(&flake_state_dir)?;
 
-    run_git(tmp.path(), &["init", "--bare", origin_dir.to_str().unwrap()]);
+    run_git(
+        tmp.path(),
+        &["init", "--bare", origin_dir.to_str().unwrap()],
+    );
     run_git(&author_work, &["init", "-b", "main"]);
     run_git(
         &author_work,
@@ -175,14 +178,15 @@ pub async fn run_battle_simulation(params: SimParams) -> anyhow::Result<SimRepor
     for i in 1..=params.total_prs {
         let pr_num = i as u64;
         let branch = format!("agent-pr-{pr_num}");
-        run_git(&author_work, &["checkout", "-q", "-B", &branch, initial_main.as_str()]);
+        run_git(
+            &author_work,
+            &["checkout", "-q", "-B", &branch, initial_main.as_str()],
+        );
 
         let is_deferred_p0 = i > p0_start_idx;
         let is_hotspot_owner = i == 2 && params.conflict_every > 0;
-        let is_conflicting = !is_deferred_p0
-            && i > 2
-            && params.conflict_every > 0
-            && i % params.conflict_every == 0;
+        let is_conflicting =
+            !is_deferred_p0 && i > 2 && params.conflict_every > 0 && i % params.conflict_every == 0;
         let is_broken = !is_deferred_p0
             && !is_conflicting
             && params.broken_every > 0
@@ -382,11 +386,17 @@ pub async fn run_battle_simulation(params: SimParams) -> anyhow::Result<SimRepor
         advisor_cooldown_hours: 6,
     };
 
-    let mut orch =
-        Orchestrator::new(QueueState::default(), settings, git.clone(), forge.clone(), runner, store)
-            .with_on_landed_hook(move |merged_prs, new_tip| {
-                forge_for_hook.mark_merged(merged_prs, new_tip.clone());
-            });
+    let mut orch = Orchestrator::new(
+        QueueState::default(),
+        settings,
+        git.clone(),
+        forge.clone(),
+        runner,
+        store,
+    )
+    .with_on_landed_hook(move |merged_prs, new_tip| {
+        forge_for_hook.mark_merged(merged_prs, new_tip.clone());
+    });
 
     let mut sim_clock: u64 = 2_000;
     let mut p0_injected = false;
@@ -580,7 +590,10 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
     std::fs::create_dir_all(&author_work)?;
     std::fs::create_dir_all(&flake_state_dir)?;
 
-    run_git(tmp.path(), &["init", "--bare", origin_dir.to_str().unwrap()]);
+    run_git(
+        tmp.path(),
+        &["init", "--bare", origin_dir.to_str().unwrap()],
+    );
     run_git(&author_work, &["init", "-b", "main"]);
     run_git(
         &author_work,
@@ -597,13 +610,28 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
     ] {
         std::fs::create_dir_all(author_work.join(rel_dir))?;
     }
-    std::fs::write(author_work.join("apps/web/index.ts"), "export const v = 0;\n")?;
-    std::fs::write(author_work.join("services/go-api/router.go"), "package api\n// base\n")?;
-    std::fs::write(author_work.join("services/py-worker/worker.py"), "VERSION = 0\n")?;
-    std::fs::write(author_work.join("shared/schema.proto"), "syntax = \"proto3\";\n")?;
+    std::fs::write(
+        author_work.join("apps/web/index.ts"),
+        "export const v = 0;\n",
+    )?;
+    std::fs::write(
+        author_work.join("services/go-api/router.go"),
+        "package api\n// base\n",
+    )?;
+    std::fs::write(
+        author_work.join("services/py-worker/worker.py"),
+        "VERSION = 0\n",
+    )?;
+    std::fs::write(
+        author_work.join("shared/schema.proto"),
+        "syntax = \"proto3\";\n",
+    )?;
     std::fs::write(author_work.join("docs/README.md"), "# Polyglot Monorepo\n")?;
     run_git(&author_work, &["add", "."]);
-    run_git(&author_work, &["commit", "-q", "-m", "initial polyglot monorepo"]);
+    run_git(
+        &author_work,
+        &["commit", "-q", "-m", "initial polyglot monorepo"],
+    );
     let initial_main = CommitSha(run_git(&author_work, &["rev-parse", "HEAD"]));
     run_git(&author_work, &["push", "-q", "origin", "main"]);
 
@@ -626,7 +654,10 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
 
     for pr_num in 1..=(total_prs as u64) {
         let branch = format!("agent/pr-{pr_num}");
-        run_git(&author_work, &["checkout", "-q", "-B", &branch, initial_main.as_str()]);
+        run_git(
+            &author_work,
+            &["checkout", "-q", "-B", &branch, initial_main.as_str()],
+        );
 
         let (title, priority) = match pr_num {
             3 => {
@@ -676,12 +707,18 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
                 (format!("feat(py): worker task #{pr_num}"), Priority::P2)
             }
             15 => {
-                std::fs::write(author_work.join("apps/web/bridge.ts"), "export const dto = 1;\n")?;
+                std::fs::write(
+                    author_work.join("apps/web/bridge.ts"),
+                    "export const dto = 1;\n",
+                )?;
                 std::fs::write(
                     author_work.join("services/go-api/bridge.go"),
                     "package api\nconst Dto = 1\n",
                 )?;
-                ("feat(cross): web + go_api contract #15".to_owned(), Priority::P2)
+                (
+                    "feat(cross): web + go_api contract #15".to_owned(),
+                    Priority::P2,
+                )
             }
             16 => {
                 std::fs::write(
@@ -692,8 +729,14 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
             }
             17 => {
                 std::fs::write(author_work.join("shared/bad_17.poison"), "BROKEN_SHARED\n")?;
-                std::fs::write(author_work.join("apps/web/bad_call.ts"), "export const x = 0;\n")?;
-                ("feat(shared+web): broken cross-scope #17".to_owned(), Priority::P2)
+                std::fs::write(
+                    author_work.join("apps/web/bad_call.ts"),
+                    "export const x = 0;\n",
+                )?;
+                (
+                    "feat(shared+web): broken cross-scope #17".to_owned(),
+                    Priority::P2,
+                )
             }
             18 | 19 => {
                 std::fs::write(
@@ -940,11 +983,17 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
         advisor_cooldown_hours: 6,
     };
 
-    let mut orch =
-        Orchestrator::new(QueueState::default(), settings, git.clone(), forge.clone(), runner, store)
-            .with_on_landed_hook(move |merged_prs, new_tip| {
-                forge_for_hook.mark_merged(merged_prs, new_tip.clone());
-            });
+    let mut orch = Orchestrator::new(
+        QueueState::default(),
+        settings,
+        git.clone(),
+        forge.clone(),
+        runner,
+        store,
+    )
+    .with_on_landed_hook(move |merged_prs, new_tip| {
+        forge_for_hook.mark_merged(merged_prs, new_tip.clone());
+    });
 
     let mut sim_clock: u64 = 2_000;
     let mut wave2_injected = false;
@@ -1001,7 +1050,12 @@ pub async fn run_scoped_monorepo_demo(slot_sleep_ms: u64) -> anyhow::Result<Scop
             verify_dir.to_str().unwrap(),
         ],
     );
-    for rel_dir in ["apps/web", "services/go-api", "services/py-worker", "shared"] {
+    for rel_dir in [
+        "apps/web",
+        "services/go-api",
+        "services/py-worker",
+        "shared",
+    ] {
         let entries: Vec<String> = std::fs::read_dir(verify_dir.join(rel_dir))?
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())

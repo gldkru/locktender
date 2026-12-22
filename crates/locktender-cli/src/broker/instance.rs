@@ -89,7 +89,10 @@ impl ManagedRepoInstance {
     /// Deletes expired logs and telemetry in the background, once per [`RETENTION_EVERY`].
     pub(super) fn run_retention_if_due(&mut self, now: Instant) {
         if now < self.next_retention_at
-            || self.retention_task.as_ref().is_some_and(|t| !t.is_finished())
+            || self
+                .retention_task
+                .as_ref()
+                .is_some_and(|t| !t.is_finished())
         {
             return;
         }

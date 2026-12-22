@@ -113,8 +113,12 @@ async fn handle_webhook_connection(
             break pos;
         }
         if buf.len() >= MAX_WEBHOOK_REQUEST_BYTES {
-            write_http_response(&mut stream, "413 Payload Too Large", r#"{"error":"too_large"}"#)
-                .await;
+            write_http_response(
+                &mut stream,
+                "413 Payload Too Large",
+                r#"{"error":"too_large"}"#,
+            )
+            .await;
             return;
         }
         match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
@@ -165,7 +169,12 @@ async fn handle_webhook_connection(
     }
 
     if content_len > MAX_WEBHOOK_REQUEST_BYTES {
-        write_http_response(&mut stream, "413 Payload Too Large", r#"{"error":"too_large"}"#).await;
+        write_http_response(
+            &mut stream,
+            "413 Payload Too Large",
+            r#"{"error":"too_large"}"#,
+        )
+        .await;
         return;
     }
 
@@ -296,7 +305,10 @@ async fn spawn_webhook_listener_with_limits(
     if let Err(msg) =
         validate_webhook_bind_security(bind_addr, clean_secret.as_deref(), allow_unsigned)
     {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            msg,
+        ));
     }
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
@@ -352,7 +364,11 @@ mod tests {
         assert!(!verify(&format!("sha256={}", &hex[..63])), "odd length");
         assert!(!verify("sha256="), "empty");
         assert!(!verify(&format!("sha256=zz{}", &hex[2..])), "not hex");
-        assert!(!verify_github_signature(b"Jeff", body, &format!("sha256={hex}")));
+        assert!(!verify_github_signature(
+            b"Jeff",
+            body,
+            &format!("sha256={hex}")
+        ));
     }
 
     fn github_signature(secret: &[u8], body: &[u8]) -> String {
@@ -396,7 +412,8 @@ mod tests {
         assert_eq!(ev1.repo_hint.as_deref(), Some("corp/app"));
 
         // 3. Valid GitLab token webhook -> 202 Accepted + instant wakeup with project path!
-        let gl_body = br#"{"object_kind":"merge_request","project":{"path_with_namespace":"corp/mono"}}"#;
+        let gl_body =
+            br#"{"object_kind":"merge_request","project":{"path_with_namespace":"corp/mono"}}"#;
         let ok_gl = client
             .post(format!("http://{addr}/webhooks/gitlab"))
             .header("X-Gitlab-Token", "topsecret")
@@ -434,8 +451,12 @@ mod tests {
         // Saturate both connection slots with slowloris clients sending partial headers.
         let mut s1 = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut s2 = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s1.write_all(b"POST /webhooks/gitlab HTTP/1.1\r\n").await.unwrap();
-        s2.write_all(b"POST /webhooks/gitlab HTTP/1.1\r\n").await.unwrap();
+        s1.write_all(b"POST /webhooks/gitlab HTTP/1.1\r\n")
+            .await
+            .unwrap();
+        s2.write_all(b"POST /webhooks/gitlab HTTP/1.1\r\n")
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         // 3rd concurrent request MUST immediately receive 503 Service Unavailable!

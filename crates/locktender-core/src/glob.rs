@@ -27,7 +27,9 @@ pub fn validate_glob_pattern(pattern: &str) -> Result<(), String> {
     }
     let normalized = normalize_rel_path(trimmed);
     if normalized.is_empty() {
-        return Err(format!("glob pattern `{pattern}` resolves to an empty relative path"));
+        return Err(format!(
+            "glob pattern `{pattern}` resolves to an empty relative path"
+        ));
     }
 
     let mut chars = normalized.chars().peekable();
@@ -339,7 +341,10 @@ mod tests {
         assert!(path_matches_any("docs/rfc/0001.txt", &fast));
         assert!(path_matches_any("README.md", &fast));
         assert!(path_matches_any("crates/locktender-core/NOTES.md", &fast));
-        assert!(!path_matches_any("crates/locktender-core/src/lib.rs", &fast));
+        assert!(!path_matches_any(
+            "crates/locktender-core/src/lib.rs",
+            &fast
+        ));
 
         let global = vec!["Cargo.lock".into(), "migrations/**".into()];
         assert!(path_matches_any("Cargo.lock", &global));

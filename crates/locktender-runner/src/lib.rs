@@ -142,7 +142,9 @@ pub struct SlotRunMetrics {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SlotPollOutcome {
     Idle,
-    Running { batch_id: BatchId },
+    Running {
+        batch_id: BatchId,
+    },
     Finished {
         batch_id: BatchId,
         passed: bool,
@@ -163,10 +165,7 @@ pub trait CiBackend: Send + Sync {
         slot: SlotId,
     ) -> impl Future<Output = Result<SlotPollOutcome, AdapterError>> + Send;
 
-    fn cancel_slot(
-        &self,
-        slot: SlotId,
-    ) -> impl Future<Output = Result<(), AdapterError>> + Send;
+    fn cancel_slot(&self, slot: SlotId) -> impl Future<Output = Result<(), AdapterError>> + Send;
 
     /// Returns the most recently sampled resident memory (MiB) of `slot`'s active process group / container.
     fn live_slot_rss_mb(&self, _slot: SlotId) -> u64 {

@@ -7,9 +7,7 @@ use std::time::Duration;
 use locktender_cli::config::AppConfig;
 use locktender_cli::engine::Orchestrator;
 use locktender_cli::store::SqliteStore;
-use locktender_core::{
-    CandidatePr, CommitSha, Event, MergeStrategy, Priority, QueueState, step,
-};
+use locktender_core::{CandidatePr, CommitSha, Event, MergeStrategy, Priority, QueueState, step};
 use locktender_forge::FakeForge;
 use locktender_git::GitEngine;
 use locktender_runner::local_runner::{LocalSlotRunner, LocalSlotRunnerConfig};
@@ -64,7 +62,10 @@ async fn failed_close_after_a_squash_landing_is_retried() {
     let root = tmp.path().join("root");
     let cfg: AppConfig =
         toml::from_str(&fixture::config(&origin.path, &root, "squash", "true")).unwrap();
-    let forge = FakeForge::new(CommitSha(origin.main.clone()), vec![candidate(&origin.feature)]);
+    let forge = FakeForge::new(
+        CommitSha(origin.main.clone()),
+        vec![candidate(&origin.feature)],
+    );
     forge.fail_next_finalizations(1);
     let mut orch = orchestrator(&cfg, &root, QueueState::default(), forge.clone());
 

@@ -208,10 +208,7 @@ pub fn shorten_stage_name(raw: &str) -> String {
 
 /// Applies project-configured prefix/exact aliases (`[telemetry] stage_aliases` in `locktender.toml`)
 /// before falling back to generic 34-char trimming, keeping `locktender-flaky` free of project-specific names.
-pub fn shorten_stage_name_with_aliases(
-    raw: &str,
-    aliases: &BTreeMap<String, String>,
-) -> String {
+pub fn shorten_stage_name_with_aliases(raw: &str, aliases: &BTreeMap<String, String>) -> String {
     let trimmed = raw.trim();
     for (prefix, short) in aliases {
         if !prefix.is_empty() && trimmed.starts_with(prefix.as_str()) {
@@ -246,9 +243,7 @@ pub fn extract_audit_with_registry(
     if let Some(xml) = junit_xml {
         let (junit_failed, junit_qhits) = parse_junit_xml_audit(xml);
         if !junit_failed.is_empty() {
-            let junit_has_suite_abort = junit_failed
-                .iter()
-                .any(|id| !is_quarantinable_test_id(id));
+            let junit_has_suite_abort = junit_failed.iter().any(|id| !is_quarantinable_test_id(id));
             // Only replace a single generic `stage:<name>` fallback when JUnit explicitly declares
             // a matching `<testsuite name="...">` for that exact stage (fail-closed so a failing
             // `Typecheck` / `Lint` stage can NEVER be masked by a quarantined test in another suite!).
@@ -293,15 +288,13 @@ pub fn extract_audit_with_config(
     log_text: &str,
     cfg: &FlakyConfig,
 ) -> ExtractedLogAudit {
-    let reg = LanguageRegistry::from_config(
-        cfg.languages_dir.as_deref(),
-        &cfg.custom_failure_prefixes,
-    )
-    .unwrap_or_else(|_| {
-        let mut fallback = LanguageRegistry::with_builtins();
-        fallback.append_custom_prefixes(&cfg.custom_failure_prefixes);
-        fallback
-    });
+    let reg =
+        LanguageRegistry::from_config(cfg.languages_dir.as_deref(), &cfg.custom_failure_prefixes)
+            .unwrap_or_else(|_| {
+                let mut fallback = LanguageRegistry::with_builtins();
+                fallback.append_custom_prefixes(&cfg.custom_failure_prefixes);
+                fallback
+            });
     extract_audit_with_registry(junit_xml, log_text, &reg)
 }
 
@@ -362,9 +355,8 @@ mix test test/my_app/orders_test.exs:42
             vec!["✗ [locktender:stage] ".into(), "✗ [custom:gate] ".into()],
             aliases,
         );
-        let infra = reg_custom.extract_log_audit(
-            "✗ [custom:gate] Database integration & migrations (1260.00s)\n",
-        );
+        let infra = reg_custom
+            .extract_log_audit("✗ [custom:gate] Database integration & migrations (1260.00s)\n");
         assert_eq!(infra.failed_tests, vec!["stage:DB Suite"]);
         assert!(!is_quarantinable_test_id(&infra.failed_tests[0]));
     }
@@ -411,7 +403,8 @@ require_id_suffix = ".zig"
   </testsuite>
 </testsuites>
 "#;
-        let blended = extract_audit_from_junit_and_log(Some(junit), "✗ [verify:agent] RSpec (4s)\n");
+        let blended =
+            extract_audit_from_junit_and_log(Some(junit), "✗ [verify:agent] RSpec (4s)\n");
         assert_eq!(
             blended.failed_tests,
             vec!["spec.models.user_spec::validates_token"]
@@ -502,12 +495,7 @@ called `Result::unwrap()` on an `Err` value: DatabaseLocked
         // 1. Substring quarantine entry `test_login` MUST NOT defang `test_login_admin` or `auth::test_login`!
         let q_exact = vec!["test_login".to_string(), "e2e::flaky_*".to_string()];
         assert!(matches!(
-            evaluate_defang_check(
-                1,
-                &["test_login_admin".to_string()],
-                &q_exact,
-                &clean_diff
-            ),
+            evaluate_defang_check(1, &["test_login_admin".to_string()], &q_exact, &clean_diff),
             DefangVerdict::Fail { .. }
         ));
         assert!(matches!(
@@ -536,7 +524,11 @@ pkg/billing/charge.go:19:2: undefined: BrokenSymbol
 FAIL\texample.com/pkg/billing [build failed]
 ";
         let go_audit = extract_audit_from_junit_and_log(None, go_mixed_log);
-        assert!(go_audit.failed_tests.contains(&"TestFlakyClock".to_string()));
+        assert!(
+            go_audit
+                .failed_tests
+                .contains(&"TestFlakyClock".to_string())
+        );
         assert!(
             go_audit
                 .failed_tests
@@ -628,7 +620,10 @@ error: unused variable
 </testsuites>
 "#;
         let php_audit = extract_audit_from_junit_and_log(Some(phpunit_nested), "");
-        assert_eq!(php_audit.failed_tests, vec!["Tests.Unit.AuthTest::testFlakyToken"]);
+        assert_eq!(
+            php_audit.failed_tests,
+            vec!["Tests.Unit.AuthTest::testFlakyToken"]
+        );
         assert_eq!(
             evaluate_defang_check(
                 1,
@@ -976,7 +971,10 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 ";
         assert!(defangs(log));
         let audit = extract_audit_from_junit_and_log(None, log);
-        assert_eq!(audit.failed_stage.as_deref(), Some("Rust Tests (workspace)"));
+        assert_eq!(
+            audit.failed_stage.as_deref(),
+            Some("Rust Tests (workspace)")
+        );
 
         // A version in parentheses is part of the stage name, not a duration.
         let versioned = "\
@@ -1030,7 +1028,10 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 ";
         let audit = extract_audit_from_junit_and_log(None, log);
         assert!(
-            audit.failed_tests.iter().any(|t| t.eq_ignore_ascii_case("stage:lint")),
+            audit
+                .failed_tests
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("stage:lint")),
             "{:?}",
             audit.failed_tests
         );

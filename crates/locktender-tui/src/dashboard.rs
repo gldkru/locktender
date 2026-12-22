@@ -62,7 +62,11 @@ pub fn render_top_frame(
         " LOCKTENDER (`locktender top`)  |  repos={}  |  ts={}  |  cgroup={}",
         repos.len(),
         now,
-        if host_view.cgroup_enforced { "ON" } else { "off" }
+        if host_view.cgroup_enforced {
+            "ON"
+        } else {
+            "off"
+        }
     );
     let _ = writeln!(
         out,

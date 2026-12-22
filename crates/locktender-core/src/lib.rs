@@ -2,10 +2,10 @@
 //!
 //! Keep all network, Git, SQLite, and process execution out of this crate.
 
-pub mod glob;
-pub mod scopes;
 #[cfg(test)]
 mod fuzz_tests;
+pub mod glob;
+pub mod scopes;
 
 pub use glob::{path_matches_any, validate_glob_pattern};
 pub use scopes::ProfileResourceReq;
@@ -723,12 +723,14 @@ impl QueueState {
         list.sort_by(|a, b| {
             let key_a = (
                 a.priority.is_emergency(),
-                a.priority.effective_score(a.enqueued_at, now, aging_per_min),
+                a.priority
+                    .effective_score(a.enqueued_at, now, aging_per_min),
                 std::cmp::Reverse(a.number),
             );
             let key_b = (
                 b.priority.is_emergency(),
-                b.priority.effective_score(b.enqueued_at, now, aging_per_min),
+                b.priority
+                    .effective_score(b.enqueued_at, now, aging_per_min),
                 std::cmp::Reverse(b.number),
             );
             key_b.cmp(&key_a)
@@ -819,10 +821,7 @@ pub enum Event {
     },
     /// Emitted when `Effect::LandBatch` or `Effect::RestitchAndLand` encounters an adapter/network error,
     /// rolling back `state.landing_batches[batch_id]` and cancelling speculative children.
-    BatchLandErrored {
-        now: UnixSecs,
-        batch_id: BatchId,
-    },
+    BatchLandErrored { now: UnixSecs, batch_id: BatchId },
     /// Emitted when `origin` refuses a push with `! [remote rejected]`, rolling back `landing_batches`.
     /// `detail` is classified by [`classify_remote_rejection`]: `Policy` refusals only apply per-scope
     /// exponential backoff; `ContentAttributable` refusals bisect and reject a solo culprit.
@@ -851,10 +850,7 @@ pub enum Event {
     },
     /// Emitted when `Forge::reject_pr` succeeds, clearing the retry entry in `pending_rejections`
     /// for `head_sha` (a pending rejection of another SHA is kept).
-    PrRejectionConfirmed {
-        pr: PrNumber,
-        head_sha: CommitSha,
-    },
+    PrRejectionConfirmed { pr: PrNumber, head_sha: CommitSha },
     /// PRs that conflicted while `Effect::RestitchAndLand` rebuilt the batch: `(pr, head_sha that
     /// was restitched, conflicting files)`. A PR whose head moved on meanwhile stays queued.
     RestitchConflicted {
@@ -869,15 +865,9 @@ pub enum Event {
         prs: Vec<PrNumber>,
     },
     /// Outcome of a prepared linear landing whose push result was lost (error or restart).
-    LinearLandResolved {
-        new_tip: CommitSha,
-        landed: bool,
-    },
+    LinearLandResolved { new_tip: CommitSha, landed: bool },
     /// The forge closed `pr` after its linear landing as `landed_tip`.
-    PrFinalized {
-        pr: PrNumber,
-        landed_tip: CommitSha,
-    },
+    PrFinalized { pr: PrNumber, landed_tip: CommitSha },
     /// The forge failed to close `pr`; it is retried with backoff on later `SyncCandidates`.
     PrFinalizeFailed {
         now: UnixSecs,
@@ -893,10 +883,7 @@ pub enum Event {
         merged_prs: Vec<PrNumber>,
     },
     /// Releases a `PolicyHeldLand` back into `Effect::LandBatch` once the `pre_land` `PolicyGate` allows.
-    PolicyHoldReleased {
-        now: UnixSecs,
-        batch_id: BatchId,
-    },
+    PolicyHoldReleased { now: UnixSecs, batch_id: BatchId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1011,7 +998,8 @@ const MAX_FINALIZE_ATTEMPTS: u32 = 100;
 
 /// `base * 2^(attempt-1)`, capped at `max` (`attempt` is 1-based).
 fn exp_backoff_secs(base: u64, attempt: u32, max: u64) -> u64 {
-    base.saturating_mul(1u64 << attempt.saturating_sub(1).min(20)).min(max)
+    base.saturating_mul(1u64 << attempt.saturating_sub(1).min(20))
+        .min(max)
 }
 
 /// Pure deterministic state transition function.
@@ -1120,10 +1108,8 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                 for pr in &included_prs {
                     state.assembly_fail_counts.remove(pr);
                 }
-                let ok_scope_key = scope_backoff_key(
-                    meta.scope.as_deref(),
-                    profile == RunProfile::Fast,
-                );
+                let ok_scope_key =
+                    scope_backoff_key(meta.scope.as_deref(), profile == RunProfile::Fast);
                 state.scope_assembly_backoff_until.remove(&ok_scope_key);
                 let batch_scope = meta.scope;
                 let prs_for_drift = included_prs.clone();
@@ -1443,8 +1429,8 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                         .and_then(|c| c.scope.clone());
                     is_fast || sh_scope != target_scope
                 });
-                state.main_flake_hold_until = (main_flake_hold_secs > 0)
-                    .then(|| now.saturating_add(main_flake_hold_secs));
+                state.main_flake_hold_until =
+                    (main_flake_hold_secs > 0).then(|| now.saturating_add(main_flake_hold_secs));
                 schedule_slots(state, now, config, &mut effects);
                 return effects;
             }
@@ -1464,8 +1450,8 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
             } else {
                 config.max_flaky_retries
             };
-            let sole_proven_culprit = finished.prs.len() == 1
-                && state.is_proven_sole_suspect(finished.prs[0]);
+            let sole_proven_culprit =
+                finished.prs.len() == 1 && state.is_proven_sole_suspect(finished.prs[0]);
             let should_retry_flake = finished.retries_used < max_retries
                 && (infra_transient
                     || (!finished.is_post_drift_verify
@@ -1560,11 +1546,8 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                     .get(pr)
                     .cloned()
                     .or_else(|| state.candidates.get(pr).map(|c| c.head_sha.clone()));
-                let head_unchanged = state
-                    .candidates
-                    .get(pr)
-                    .map(|c| &c.head_sha)
-                    == actual_landed_sha.as_ref();
+                let head_unchanged =
+                    state.candidates.get(pr).map(|c| &c.head_sha) == actual_landed_sha.as_ref();
 
                 if head_unchanged {
                     state.candidates.remove(pr);
@@ -1686,7 +1669,10 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
             batch_id,
             is_permanent,
         } => {
-            if state.assembling.get(&slot).is_some_and(|a| a.id == batch_id)
+            if state
+                .assembling
+                .get(&slot)
+                .is_some_and(|a| a.id == batch_id)
                 && let Some(removed) = state.assembling.remove(&slot)
             {
                 handle_batch_setup_failure(state, now, removed, is_permanent, &mut effects);
@@ -1752,15 +1738,20 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
             let Some(prs) = state.landing_batches.remove(&batch_id) else {
                 return effects;
             };
-            let saved_shas = state.landing_batch_shas.remove(&batch_id).unwrap_or_default();
+            let saved_shas = state
+                .landing_batch_shas
+                .remove(&batch_id)
+                .unwrap_or_default();
             state.landing_started_at.remove(&batch_id);
             state.policy_held_lands.remove(&batch_id);
             cancel_speculative_children(state, batch_id, &mut effects);
 
             // The lane comes from the batch's still-open PRs; with all of them closed nothing will
             // retry this push, so there is nothing to back off.
-            let open_prs: Vec<&CandidatePr> =
-                prs.iter().filter_map(|pr| state.candidates.get(pr)).collect();
+            let open_prs: Vec<&CandidatePr> = prs
+                .iter()
+                .filter_map(|pr| state.candidates.get(pr))
+                .collect();
             let Some(first) = open_prs.first() else {
                 return effects;
             };
@@ -1770,7 +1761,11 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
             // head meanwhile simply re-queues with untested content.
             let active_prs: Vec<PrNumber> = open_prs
                 .iter()
-                .filter(|c| saved_shas.get(&c.number).is_none_or(|pushed| *pushed == c.head_sha))
+                .filter(|c| {
+                    saved_shas
+                        .get(&c.number)
+                        .is_none_or(|pushed| *pushed == c.head_sha)
+                })
                 .map(|c| c.number)
                 .collect();
 
@@ -1778,7 +1773,10 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                 // Repo-wide policy / infra refusal (hook declined, protected branch, ref lock, ...):
                 // nothing attributes it to any PR -> never bisect, never count, never reject. Back off
                 // only this scope (60s -> 180s -> 600s) until `main` advances or a push succeeds.
-                let strikes = state.scope_land_backoff_strikes.entry(sk.clone()).or_insert(0);
+                let strikes = state
+                    .scope_land_backoff_strikes
+                    .entry(sk.clone())
+                    .or_insert(0);
                 *strikes = strikes.saturating_add(1);
                 let idx = (*strikes as usize - 1).min(REMOTE_POLICY_BACKOFF_SECS.len() - 1);
                 state
@@ -1884,7 +1882,10 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
             tip_sha,
             prs,
         } => {
-            let saved_shas = state.landing_batch_shas.remove(&batch_id).unwrap_or_default();
+            let saved_shas = state
+                .landing_batch_shas
+                .remove(&batch_id)
+                .unwrap_or_default();
             state.landing_batches.remove(&batch_id);
             state.landing_started_at.remove(&batch_id);
             state.policy_held_lands.remove(&batch_id);
@@ -1892,9 +1893,10 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
 
             let still_current = !prs.is_empty()
                 && prs.iter().all(|pr| {
-                    state.candidates.get(pr).is_some_and(|c| {
-                        saved_shas.get(pr).is_none_or(|s| s == &c.head_sha)
-                    })
+                    state
+                        .candidates
+                        .get(pr)
+                        .is_some_and(|c| saved_shas.get(pr).is_none_or(|s| s == &c.head_sha))
                 });
             let free_slot = config
                 .fast_slot
@@ -1915,12 +1917,7 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                     .and_then(|c| c.scope.clone());
                 let tested_shas: BTreeMap<PrNumber, CommitSha> = prs
                     .iter()
-                    .filter_map(|pr| {
-                        state
-                            .candidates
-                            .get(pr)
-                            .map(|c| (*pr, c.head_sha.clone()))
-                    })
+                    .filter_map(|pr| state.candidates.get(pr).map(|c| (*pr, c.head_sha.clone())))
                     .collect();
                 state.active_batches.insert(
                     slot,
@@ -1983,7 +1980,11 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
         }
         Event::RestitchConflicted { now, conflicts } => {
             for (pr, head_sha, conflicting_files) in conflicts {
-                if state.candidates.get(&pr).is_some_and(|c| c.head_sha == head_sha) {
+                if state
+                    .candidates
+                    .get(&pr)
+                    .is_some_and(|c| c.head_sha == head_sha)
+                {
                     reject_pr(
                         state,
                         pr,
@@ -2077,12 +2078,17 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
         } => {
             state.landing_batches.remove(&batch_id);
             state.landing_started_at.remove(&batch_id);
-            let merged_shas = state.landing_batch_shas.remove(&batch_id).unwrap_or_else(|| {
-                merged_prs
-                    .iter()
-                    .filter_map(|pr| state.candidates.get(pr).map(|c| (*pr, c.head_sha.clone())))
-                    .collect()
-            });
+            let merged_shas = state
+                .landing_batch_shas
+                .remove(&batch_id)
+                .unwrap_or_else(|| {
+                    merged_prs
+                        .iter()
+                        .filter_map(|pr| {
+                            state.candidates.get(pr).map(|c| (*pr, c.head_sha.clone()))
+                        })
+                        .collect()
+                });
             if state.main_sha.as_ref() == Some(&expected_base) {
                 state.policy_held_lands.insert(
                     batch_id,
@@ -2184,10 +2190,9 @@ fn record_landing_start(
     candidates: &[CandidatePr],
     now: UnixSecs,
 ) {
-    state.landing_batches.insert(
-        batch_id,
-        candidates.iter().map(|c| c.number).collect(),
-    );
+    state
+        .landing_batches
+        .insert(batch_id, candidates.iter().map(|c| c.number).collect());
     state.landing_batch_shas.insert(
         batch_id,
         candidates
@@ -2422,7 +2427,11 @@ fn note_transient_setup_failure(
     });
 
     let mut in_window: BTreeMap<PrNumber, u32> = BTreeMap::new();
-    for p in state.recent_setup_failures.iter().flat_map(|f| f.prs.iter()) {
+    for p in state
+        .recent_setup_failures
+        .iter()
+        .flat_map(|f| f.prs.iter())
+    {
         *in_window.entry(*p).or_insert(0) += 1;
     }
     let carried_over = |p: &PrNumber| {
@@ -2551,9 +2560,17 @@ fn expire_parks(state: &mut QueueState, prs: &BTreeSet<PrNumber>, at: UnixSecs) 
 /// that keeps failing alone afterwards is parked again after `TRANSIENT_ASSEMBLY_PARK_THRESHOLD`
 /// failures, for longer. A healthy signal without an outage keeps every counter (a PR clears its
 /// own by actually running). Returns `true` if an outage ended.
-fn note_infra_healthy(state: &mut QueueState, healthy_at: UnixSecs, effects: &mut Vec<Effect>) -> bool {
+fn note_infra_healthy(
+    state: &mut QueueState,
+    healthy_at: UnixSecs,
+    effects: &mut Vec<Effect>,
+) -> bool {
     state.recent_setup_failures.retain(|f| f.at > healthy_at);
-    if state.infra_outage.as_ref().is_none_or(|o| o.since > healthy_at) {
+    if state
+        .infra_outage
+        .as_ref()
+        .is_none_or(|o| o.since > healthy_at)
+    {
         return false;
     }
     let Some(outage) = state.infra_outage.take() else {
@@ -2636,7 +2653,10 @@ fn has_schedulable_work(state: &QueueState, now: UnixSecs) -> bool {
     });
     waiting_ready
         || state.bisect_queue.iter().any(|shard| {
-            let mut cands = shard.iter().filter_map(|p| state.candidates.get(p)).peekable();
+            let mut cands = shard
+                .iter()
+                .filter_map(|p| state.candidates.get(p))
+                .peekable();
             let Some(first) = cands.peek().copied() else {
                 return false;
             };
@@ -2709,7 +2729,10 @@ fn requeue_unparked_solo_shards(state: &mut QueueState, now: UnixSecs) {
         }
         // A `P0` stays in the normal waiting path: a bisect shard would lose its emergency
         // preemption and fast-slot eligibility (it runs alone there anyway).
-        let emergency = state.candidates.get(&pr).is_some_and(|c| c.priority.is_emergency());
+        let emergency = state
+            .candidates
+            .get(&pr)
+            .is_some_and(|c| c.priority.is_emergency());
         if !emergency && !in_flight.contains(&pr) {
             state.bisect_queue.push_back(vec![pr]);
         }
@@ -2764,7 +2787,12 @@ fn reap_wedged_transitions(state: &mut QueueState, now: UnixSecs, effects: &mut 
         .active_batches
         .values()
         .filter_map(|b| b.speculative_parent)
-        .chain(state.assembling.values().filter_map(|a| a.speculative_parent))
+        .chain(
+            state
+                .assembling
+                .values()
+                .filter_map(|a| a.speculative_parent),
+        )
         .filter(|&parent| !is_batch_in_pipeline(state, parent))
         .collect();
     for parent in orphaned_parents {
@@ -2809,7 +2837,9 @@ fn reap_wedged_transitions(state: &mut QueueState, now: UnixSecs, effects: &mut 
                     continue;
                 };
                 state.drift_inspect_since.remove(&bid);
-                if state.main_sha.as_ref() == Some(&done.base_sha) && all_tested_shas_current(state, &done) {
+                if state.main_sha.as_ref() == Some(&done.base_sha)
+                    && all_tested_shas_current(state, &done)
+                {
                     record_landing_start_from_batch(state, &done, now);
                     effects.push(Effect::LandBatch {
                         batch_id: done.id,
@@ -2913,10 +2943,7 @@ fn dispatch_post_drift_fast_verify(
     }
 }
 
-fn collect_candidates(
-    map: &BTreeMap<PrNumber, CandidatePr>,
-    prs: &[PrNumber],
-) -> Vec<CandidatePr> {
+fn collect_candidates(map: &BTreeMap<PrNumber, CandidatePr>, prs: &[PrNumber]) -> Vec<CandidatePr> {
     prs.iter().filter_map(|p| map.get(p).cloned()).collect()
 }
 
@@ -2927,8 +2954,12 @@ fn sync_open_candidates(
     effects: &mut Vec<Effect>,
 ) {
     let raw_open_ids: BTreeSet<PrNumber> = open_candidates.iter().map(|p| p.number).collect();
-    state.first_seen_at.retain(|num, _| raw_open_ids.contains(num));
-    state.settled_prs.retain(|num, _| raw_open_ids.contains(num));
+    state
+        .first_seen_at
+        .retain(|num, _| raw_open_ids.contains(num));
+    state
+        .settled_prs
+        .retain(|num, _| raw_open_ids.contains(num));
     state.settled_at.retain(|num, _| raw_open_ids.contains(num));
     state
         .assembly_fail_counts
@@ -3004,10 +3035,13 @@ fn sync_open_candidates(
             state.settled_prs.remove(&pr.number);
             state.settled_at.remove(&pr.number);
         }
-        let first_ts = *state
-            .first_seen_at
-            .entry(pr.number)
-            .or_insert_with(|| if pr.enqueued_at > 0 { pr.enqueued_at } else { now });
+        let first_ts = *state.first_seen_at.entry(pr.number).or_insert_with(|| {
+            if pr.enqueued_at > 0 {
+                pr.enqueued_at
+            } else {
+                now
+            }
+        });
         pr.enqueued_at = first_ts;
         incoming_by_num.insert(pr.number, pr);
     }
@@ -3268,7 +3302,9 @@ fn schedule_slots(
         let waiting_p0 = state
             .ordered_waiting(now, config.aging_points_per_min)
             .into_iter()
-            .find(|c| c.priority.is_emergency() && !land_backed_off(state, now, c.scope.as_deref(), false));
+            .find(|c| {
+                c.priority.is_emergency() && !land_backed_off(state, now, c.scope.as_deref(), false)
+            });
         let Some(p0) = waiting_p0 else {
             break;
         };
@@ -3498,7 +3534,9 @@ fn schedule_slots(
         let active_root_count = state
             .active_batches
             .values()
-            .filter(|b| !b.is_emergency && b.speculative_parent.is_none() && b.profile == RunProfile::Full)
+            .filter(|b| {
+                !b.is_emergency && b.speculative_parent.is_none() && b.profile == RunProfile::Full
+            })
             .count()
             + state
                 .assembling
@@ -3726,7 +3764,12 @@ fn pack_next_root_batch_pool(
                 && (allow_fast_track || !c.priority.uses_fast_profile())
                 && !(defer_global_root && c.scope.is_none() && !c.priority.uses_fast_profile())
                 && !scope_is_in_flight(state, &c.scope)
-                && !scope_is_backed_off(state, now, c.scope.as_deref(), c.priority.uses_fast_profile())
+                && !scope_is_backed_off(
+                    state,
+                    now,
+                    c.scope.as_deref(),
+                    c.priority.uses_fast_profile(),
+                )
         })
         .collect();
 
@@ -3810,10 +3853,9 @@ fn pack_pool_from_filtered(
         if pool.len() >= pool_cap {
             break;
         }
-        if pool
-            .iter()
-            .all(|existing| existing.can_share_batch_with(&cand, config.monster_diff_files_threshold))
-        {
+        if pool.iter().all(|existing| {
+            existing.can_share_batch_with(&cand, config.monster_diff_files_threshold)
+        }) {
             pool.push(cand);
         }
     }
@@ -3890,7 +3932,12 @@ mod tests {
         );
     }
 
-    fn sync(state: &mut QueueState, now: UnixSecs, open: Vec<CandidatePr>, cfg: &QueueConfig) -> Vec<Effect> {
+    fn sync(
+        state: &mut QueueState,
+        now: UnixSecs,
+        open: Vec<CandidatePr>,
+        cfg: &QueueConfig,
+    ) -> Vec<Effect> {
         step(
             state,
             Event::SyncCandidates {
@@ -3964,12 +4011,18 @@ mod tests {
         );
         assert!(finalizes(&resolved));
         let _ = sync(&mut state, 200, vec![mk_pr(1, Priority::P2, 1, 0)], &cfg);
-        assert!(!state.candidates.contains_key(&1), "a landed PR must not run again");
+        assert!(
+            !state.candidates.contains_key(&1),
+            "a landed PR must not run again"
+        );
 
         let mut newer = mk_pr(1, Priority::P2, 1, 0);
         newer.head_sha = "newer".into();
         assert!(!finalizes(&sync(&mut state, 210, vec![newer], &cfg)));
-        assert!(state.candidates.contains_key(&1), "new work stays open and queued");
+        assert!(
+            state.candidates.contains_key(&1),
+            "new work stays open and queued"
+        );
 
         let dropped = step(
             &mut not_landed,
@@ -4001,12 +4054,20 @@ mod tests {
             },
             &cfg,
         );
-        assert!(matches!(effects.as_slice(), [Effect::RejectPr { pr: 1, .. }]));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::RejectPr { pr: 1, .. }]
+        ));
         assert_eq!(state.settled_prs.get(&1), Some(&"sha-1".into()));
         assert!(state.candidates.contains_key(&2));
     }
 
-    fn mk_pr(number: PrNumber, priority: Priority, files: usize, enqueued_at: UnixSecs) -> CandidatePr {
+    fn mk_pr(
+        number: PrNumber,
+        priority: Priority,
+        files: usize,
+        enqueued_at: UnixSecs,
+    ) -> CandidatePr {
         CandidatePr {
             number,
             title: format!("PR #{number}"),
@@ -4024,7 +4085,9 @@ mod tests {
     fn aging_allows_waiting_p2_to_overtake_fresh_p1() {
         let mut state = QueueState::default();
         state.candidates.insert(1, mk_pr(1, Priority::P2, 4, 0));
-        state.candidates.insert(2, mk_pr(2, Priority::P1, 4, 260 * 60));
+        state
+            .candidates
+            .insert(2, mk_pr(2, Priority::P1, 4, 260 * 60));
 
         let ordered = state.ordered_waiting(260 * 60, 2);
         assert_eq!(ordered[0].number, 1);
@@ -4175,7 +4238,10 @@ mod tests {
             },
             &cfg,
         );
-        assert!(eff.iter().any(|e| matches!(e, Effect::RejectPr { pr: 2, .. })));
+        assert!(
+            eff.iter()
+                .any(|e| matches!(e, Effect::RejectPr { pr: 2, .. }))
+        );
     }
 
     #[test]
@@ -4253,7 +4319,14 @@ mod tests {
             },
             &cfg,
         );
-        assert!(eff.iter().any(|e| matches!(e, Effect::InspectMainDrift { slot: 1, batch_id: 2, .. })));
+        assert!(eff.iter().any(|e| matches!(
+            e,
+            Effect::InspectMainDrift {
+                slot: 1,
+                batch_id: 2,
+                ..
+            }
+        )));
 
         // Drift inspection reports only fast-track docs changed -> child restitches and lands with 0 extra CI runs!
         let eff = step(
@@ -4274,7 +4347,10 @@ mod tests {
             },
             &cfg,
         );
-        assert!(eff.iter().any(|e| matches!(e, Effect::RestitchAndLand { batch_id: 2, .. })));
+        assert!(
+            eff.iter()
+                .any(|e| matches!(e, Effect::RestitchAndLand { batch_id: 2, .. }))
+        );
     }
 
     #[test]
@@ -4321,7 +4397,14 @@ mod tests {
             },
             &cfg,
         );
-        assert!(eff.iter().any(|e| matches!(e, Effect::StartSlotRun { slot: 0, batch_id: 1, .. })));
+        assert!(eff.iter().any(|e| matches!(
+            e,
+            Effect::StartSlotRun {
+                slot: 0,
+                batch_id: 1,
+                ..
+            }
+        )));
         assert!(eff.iter().any(|e| matches!(
             e,
             Effect::AssembleBatch { batch_id: 2, slot: 1, base_sha, .. } if base_sha.as_str() == "tip-1"
@@ -4495,7 +4578,10 @@ mod tests {
             Event::SyncCandidates {
                 now: 100,
                 main_sha: "m0".into(),
-                open_candidates: vec![mk_pr(1, Priority::P2, 2, 100), mk_pr(2, Priority::P2, 2, 100)],
+                open_candidates: vec![
+                    mk_pr(1, Priority::P2, 2, 100),
+                    mk_pr(2, Priority::P2, 2, 100),
+                ],
             },
             &cfg,
         );
@@ -4528,7 +4614,13 @@ mod tests {
             },
             &cfg,
         );
-        assert!(eff.iter().any(|e| matches!(e, Effect::CancelSlotRun { slot: 0, batch_id: 1 })));
+        assert!(eff.iter().any(|e| matches!(
+            e,
+            Effect::CancelSlotRun {
+                slot: 0,
+                batch_id: 1
+            }
+        )));
         assert!(eff.iter().any(|e| matches!(
             e,
             Effect::AssembleBatch { slot: 0, candidates, .. } if candidates[0].number == 99
@@ -4664,8 +4756,20 @@ mod tests {
             },
             &cfg,
         );
-        assert!(fail_eff.iter().any(|e| matches!(e, Effect::CancelSlotRun { slot: 1, batch_id: 2 })));
-        assert!(fail_eff.iter().any(|e| matches!(e, Effect::CancelSlotRun { slot: 2, batch_id: 3 })));
+        assert!(fail_eff.iter().any(|e| matches!(
+            e,
+            Effect::CancelSlotRun {
+                slot: 1,
+                batch_id: 2
+            }
+        )));
+        assert!(fail_eff.iter().any(|e| matches!(
+            e,
+            Effect::CancelSlotRun {
+                slot: 2,
+                batch_id: 3
+            }
+        )));
     }
 
     #[test]
@@ -4723,7 +4827,14 @@ mod tests {
             },
             &cfg,
         );
-        assert!(retry_eff.iter().any(|e| matches!(e, Effect::StartSlotRun { batch_id: 1, attempt: 1, .. })));
+        assert!(retry_eff.iter().any(|e| matches!(
+            e,
+            Effect::StartSlotRun {
+                batch_id: 1,
+                attempt: 1,
+                ..
+            }
+        )));
 
         // If a deterministic code error then fails on attempt 1, #13 is rejected at `t = 250`.
         let rej_eff = step(
@@ -4740,7 +4851,11 @@ mod tests {
             },
             &cfg,
         );
-        assert!(rej_eff.iter().any(|e| matches!(e, Effect::RejectPr { pr: 13, .. })));
+        assert!(
+            rej_eff
+                .iter()
+                .any(|e| matches!(e, Effect::RejectPr { pr: 13, .. }))
+        );
 
         // Stale Forge poll at `t = 252` with old `enqueued_at = 100 <= 250` is still ignored:
         let stale_eff = step(
@@ -4768,7 +4883,11 @@ mod tests {
             &cfg,
         );
         assert!(state.candidates.contains_key(&13));
-        assert!(wake_eff.iter().any(|e| matches!(e, Effect::AssembleBatch { slot: 0, .. })));
+        assert!(
+            wake_eff
+                .iter()
+                .any(|e| matches!(e, Effect::AssembleBatch { slot: 0, .. }))
+        );
     }
 
     #[test]
@@ -4833,7 +4952,11 @@ mod tests {
                 },
                 &cfg,
             );
-            assert!(start_eff.iter().any(|e| matches!(e, Effect::StartSlotRun { slot: s, .. } if *s == slot)));
+            assert!(
+                start_eff
+                    .iter()
+                    .any(|e| matches!(e, Effect::StartSlotRun { slot: s, .. } if *s == slot))
+            );
         }
 
         // `web` fails on slot-0 and enters bisection: `go_api` (slot-1) and `py_worker` (slot-2) suffer ZERO cancellations!
@@ -4852,7 +4975,9 @@ mod tests {
             &cfg,
         );
         assert!(
-            !web_fail.iter().any(|e| matches!(e, Effect::CancelSlotRun { .. })),
+            !web_fail
+                .iter()
+                .any(|e| matches!(e, Effect::CancelSlotRun { .. })),
             "failing `web` batch must never cancel independent `go_api` or `py_worker` slots"
         );
         assert!(state.active_batches.contains_key(&1));
@@ -4914,7 +5039,10 @@ mod tests {
             },
             &cfg,
         );
-        assert!(hold_eff.is_empty(), "held main-flake batch must not reject, bisect, or hot-spin");
+        assert!(
+            hold_eff.is_empty(),
+            "held main-flake batch must not reject, bisect, or hot-spin"
+        );
         assert!(state.bisect_queue.is_empty());
         assert!(state.proven_bug_sets.is_empty());
         assert!(state.candidates.contains_key(&1));
@@ -4934,7 +5062,11 @@ mod tests {
             &cfg,
         );
         assert_eq!(state.main_flake_hold_until, None);
-        assert!(wake_eff.iter().any(|e| matches!(e, Effect::AssembleBatch { slot: 0, .. })));
+        assert!(
+            wake_eff
+                .iter()
+                .any(|e| matches!(e, Effect::AssembleBatch { slot: 0, .. }))
+        );
     }
 
     #[test]
@@ -5003,7 +5135,10 @@ mod tests {
             },
             &cfg,
         );
-        assert!(matches!(&parent_fin[0], Effect::LandBatch { batch_id: 1, .. }));
+        assert!(matches!(
+            &parent_fin[0],
+            Effect::LandBatch { batch_id: 1, .. }
+        ));
         assert!(state.landing_batches.contains_key(&1));
 
         let _ = step(
@@ -5247,7 +5382,14 @@ mod tests {
             },
             &cfg,
         );
-        assert!(matches!(&eff[0], Effect::AssembleBatch { batch_id: 1, slot: 0, .. }));
+        assert!(matches!(
+            &eff[0],
+            Effect::AssembleBatch {
+                batch_id: 1,
+                slot: 0,
+                ..
+            }
+        ));
 
         // PR #1 pushes a new commit `sha-1-v2` BEFORE `BatchAssembled` for batch #1 arrives!
         pr1.head_sha = "sha-1-v2".into();
@@ -5305,7 +5447,14 @@ mod tests {
             },
             &cfg,
         );
-        assert!(matches!(&retry_eff[0], Effect::AssembleBatch { batch_id: 3, slot: 0, .. }));
+        assert!(matches!(
+            &retry_eff[0],
+            Effect::AssembleBatch {
+                batch_id: 3,
+                slot: 0,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -5364,9 +5513,13 @@ mod tests {
         );
         assert_eq!(bisect_eff.len(), 2);
         assert!(
-            bisect_eff
-                .iter()
-                .all(|e| matches!(e, Effect::AssembleBatch { profile: RunProfile::Fast, .. })),
+            bisect_eff.iter().all(|e| matches!(
+                e,
+                Effect::AssembleBatch {
+                    profile: RunProfile::Fast,
+                    ..
+                }
+            )),
             "FastTrack bisect shards must run RunProfile::Fast, got {bisect_eff:?}"
         );
     }
@@ -5631,11 +5784,26 @@ mod tests {
             },
             &cfg,
         );
-        assert!(retry_effs.iter().any(|e| matches!(e, Effect::RejectPr { pr: 50, .. })));
-        assert!(!retry_effs.iter().any(|e| matches!(e, Effect::AssembleBatch { .. })));
+        assert!(
+            retry_effs
+                .iter()
+                .any(|e| matches!(e, Effect::RejectPr { pr: 50, .. }))
+        );
+        assert!(
+            !retry_effs
+                .iter()
+                .any(|e| matches!(e, Effect::AssembleBatch { .. }))
+        );
 
         // Once confirmed, no further retries occur:
-        let _ = step(&mut state, Event::PrRejectionConfirmed { pr: 50, head_sha: pr50.head_sha.clone() }, &cfg);
+        let _ = step(
+            &mut state,
+            Event::PrRejectionConfirmed {
+                pr: 50,
+                head_sha: pr50.head_sha.clone(),
+            },
+            &cfg,
+        );
         let quiet = step(
             &mut state,
             Event::SyncCandidates {
@@ -5696,7 +5864,10 @@ mod tests {
             },
             &cfg,
         );
-        assert_eq!(state.scope_land_backoff_until.get("lane:global"), Some(&121));
+        assert_eq!(
+            state.scope_land_backoff_until.get("lane:global"),
+            Some(&121)
+        );
 
         // During backoff (t=80 < 121), global PR #51 is backed off, BUT an unrelated FastTrack PR #52
         // proceeds immediately (backoff is per-scope, never global)!
@@ -5813,7 +5984,10 @@ mod tests {
                 },
                 &cfg,
             );
-            let bid = match effs.iter().find(|e| matches!(e, Effect::AssembleBatch { .. })) {
+            let bid = match effs
+                .iter()
+                .find(|e| matches!(e, Effect::AssembleBatch { .. }))
+            {
                 Some(Effect::AssembleBatch { batch_id, .. }) => *batch_id,
                 other => panic!("expected AssembleBatch for #53 at t={t}, got {other:?}"),
             };
@@ -5959,7 +6133,12 @@ mod tests {
         }
 
         /// Another lane's push lands on the remote (moving `main`), with every follow-up processed.
-        fn land_elsewhere(&mut self, new_main: &str, assemble_fail: AssembleFail, land_refusal: LandRefusal) {
+        fn land_elsewhere(
+            &mut self,
+            new_main: &str,
+            assemble_fail: AssembleFail,
+            land_refusal: LandRefusal,
+        ) {
             self.main = new_main.into();
             let landed = Event::BatchLanded {
                 now: self.now,
@@ -6016,10 +6195,11 @@ mod tests {
                         }
                     }
                     Effect::StartSlotRun { slot, batch_id, .. } => {
-                        let start_breaks = self.start_outage
-                            || self.state.active_batches.get(&slot).is_some_and(|b| {
-                                b.prs.iter().any(|p| self.start_fail.contains(p))
-                            });
+                        let start_breaks =
+                            self.start_outage
+                                || self.state.active_batches.get(&slot).is_some_and(|b| {
+                                    b.prs.iter().any(|p| self.start_fail.contains(p))
+                                });
                         if start_breaks {
                             step(
                                 &mut self.state,
@@ -6082,7 +6262,10 @@ mod tests {
                             self.refusals.push((merged_prs, backoff));
                             follow
                         } else {
-                            assert_eq!(expected_base, self.main, "single-slot harness never races main");
+                            assert_eq!(
+                                expected_base, self.main,
+                                "single-slot harness never races main"
+                            );
                             self.main = new_tip.clone();
                             for pr in &merged_prs {
                                 self.open.remove(pr);
@@ -6130,7 +6313,10 @@ mod tests {
         // `git merge-base` exit 1 with empty stderr on PR #70 is misclassified as transient forever.
         let mut h = Harness::new(
             single_slot_cfg(6),
-            vec![mk_pr(70, Priority::P2, 1, 10), mk_pr(71, Priority::P2, 1, 11)],
+            vec![
+                mk_pr(70, Priority::P2, 1, 10),
+                mk_pr(71, Priority::P2, 1, 11),
+            ],
         );
         let fail_bad = |prs: &[PrNumber]| prs.contains(&70).then_some(false);
         let accept = |_: &[PrNumber]| None;
@@ -6140,16 +6326,32 @@ mod tests {
             assert!(ticks < 5_000, "transient failures stopped being retried");
             h.tick(60, &fail_bad, &accept);
             if ticks == 6 {
-                assert!(h.landed.contains(&71), "clean sibling #71 must land promptly");
+                assert!(
+                    h.landed.contains(&71),
+                    "clean sibling #71 must land promptly"
+                );
             }
         }
         assert!(h.landed.contains(&71));
-        assert!(h.rejected().is_empty(), "transient failures must never reject: {:?}", h.rejected());
+        assert!(
+            h.rejected().is_empty(),
+            "transient failures must never reject: {:?}",
+            h.rejected()
+        );
         assert!(h.state.candidates.contains_key(&70));
-        assert!(h.state.is_parked(70, h.now), "#70 must be parked after its latest failure");
+        assert!(
+            h.state.is_parked(70, h.now),
+            "#70 must be parked after its latest failure"
+        );
         let park = &h.state.parked_prs[&70];
-        assert!(park.until - h.now <= 30 * 60, "park window must be capped at 30min");
-        assert!(park.parks >= 5, "park window must grow on repeated failures");
+        assert!(
+            park.until - h.now <= 30 * 60,
+            "park window must be capped at 30min"
+        );
+        assert!(
+            park.parks >= 5,
+            "park window must grow on repeated failures"
+        );
 
         // While #70 is parked, a fresh PR of the same scope is NOT blocked by any scope backoff.
         h.open.insert(72, mk_pr(72, Priority::P2, 1, h.now));
@@ -6170,13 +6372,19 @@ mod tests {
     fn slot_start_failures_caused_by_one_pr_split_and_park_it_while_siblings_land() {
         let mut h = Harness::new(
             single_slot_cfg(6),
-            vec![mk_pr(75, Priority::P2, 1, 10), mk_pr(76, Priority::P2, 1, 11)],
+            vec![
+                mk_pr(75, Priority::P2, 1, 10),
+                mk_pr(76, Priority::P2, 1, 11),
+            ],
         );
         h.start_fail.insert(75);
         for _ in 0..300 {
             h.tick(60, &|_| None, &|_| None);
         }
-        assert!(h.landed.contains(&76), "sibling must not be stalled by #75's start failures");
+        assert!(
+            h.landed.contains(&76),
+            "sibling must not be stalled by #75's start failures"
+        );
         assert!(h.rejected().is_empty(), "start failures must never reject");
         assert!(h.state.candidates.contains_key(&75));
         assert!(h.state.parked_prs.contains_key(&75));
@@ -6225,10 +6433,21 @@ mod tests {
             .count();
         // Every candidate failing independently is indistinguishable from an infra outage: ~5h of 45s
         // ticks under ONE shared backoff capped at 5min, not one attempt per tick.
-        assert!(attempts < 100, "unchanged PRs re-assembled {attempts} times in 5h");
+        assert!(
+            attempts < 100,
+            "unchanged PRs re-assembled {attempts} times in 5h"
+        );
         assert!(h.state.infra_outage.is_some());
         assert!(
-            h.state.parked_prs.keys().filter(|p| h.state.is_parked(**p, h.now)).all(|p| h.state.infra_outage.as_ref().is_some_and(|o| o.benched.contains(p))),
+            h.state
+                .parked_prs
+                .keys()
+                .filter(|p| h.state.is_parked(**p, h.now))
+                .all(|p| h
+                    .state
+                    .infra_outage
+                    .as_ref()
+                    .is_some_and(|o| o.benched.contains(p))),
             "an infra outage only benches probes until recovery, never parks: {:?}",
             h.state.parked_prs
         );
@@ -6245,8 +6464,16 @@ mod tests {
         for _ in 0..120 {
             h.tick(60, &accept_assembly, &hook_declined);
         }
-        assert!(h.refusals.len() >= 6, "expected repeated refusals, got {}", h.refusals.len());
-        assert!(h.rejected().is_empty(), "Policy refusals must never reject: {:?}", h.rejected());
+        assert!(
+            h.refusals.len() >= 6,
+            "expected repeated refusals, got {}",
+            h.refusals.len()
+        );
+        assert!(
+            h.rejected().is_empty(),
+            "Policy refusals must never reject: {:?}",
+            h.rejected()
+        );
         assert!(
             h.refusals.iter().all(|(prs, _)| prs.len() == 4),
             "Policy refusals must never bisect: {:?}",
@@ -6301,17 +6528,28 @@ mod tests {
         assert_eq!(h.landed, BTreeSet::from([90, 91, 93]));
         assert!(h.state.bisect_queue.is_empty());
         let solo_refusals = h.refusals.iter().filter(|(prs, _)| prs == &[92]).count();
-        assert_eq!(solo_refusals, 2, "culprit must be rejected on its 2nd solo refusal");
+        assert_eq!(
+            solo_refusals, 2,
+            "culprit must be rejected on its 2nd solo refusal"
+        );
     }
 
     #[test]
     fn content_refusal_evidence_expires_after_ttl_and_on_external_main_advance() {
-        let gh013 = |_: &[PrNumber]| Some("remote: error: GH013: Repository rule violations found for refs/heads/main.".to_owned());
+        let gh013 = |_: &[PrNumber]| {
+            Some(
+                "remote: error: GH013: Repository rule violations found for refs/heads/main."
+                    .to_owned(),
+            )
+        };
         let mut h = Harness::new(single_slot_cfg(4), vec![mk_pr(92, Priority::P2, 1, 10)]);
         let solo_refusals = |h: &Harness| h.refusals.len();
 
         h.tick(30, &|_| None, &gh013);
-        assert_eq!((solo_refusals(&h), h.state.remote_reject_counts[&92].1), (1, 1));
+        assert_eq!(
+            (solo_refusals(&h), h.state.remote_reject_counts[&92].1),
+            (1, 1)
+        );
         // Evidence older than 24h is ignored: the next refusal counts as the first again.
         h.tick(REMOTE_REJECT_COUNT_TTL_SECS + 1, &|_| None, &gh013);
         assert_eq!(solo_refusals(&h), 2);
@@ -6320,10 +6558,16 @@ mod tests {
         // An external `main` advance resets the evidence as well.
         h.main = "m-external".into();
         h.tick(60, &|_| None, &gh013);
-        assert!(h.rejected().is_empty(), "evidence must reset on external main advance");
+        assert!(
+            h.rejected().is_empty(),
+            "evidence must reset on external main advance"
+        );
         // A 2nd refusal with no other push landed since cannot rule out a repo-wide hook.
         h.tick(60, &|_| None, &gh013);
-        assert!(h.rejected().is_empty(), "no rejection without evidence that other pushes land");
+        assert!(
+            h.rejected().is_empty(),
+            "no rejection without evidence that other pushes land"
+        );
         assert_eq!(h.audits("remote_content_rejection_unattributed"), 1);
         // Once another push lands, the next refusal attributes it.
         h.land_elsewhere("m-other-lane", &|_| None, &gh013);
@@ -6346,19 +6590,32 @@ mod tests {
             h.tick(60, &|_| None, &scanner_down);
         }
         let solo_refusals = h.refusals.iter().filter(|(prs, _)| prs.len() == 1).count();
-        assert!(solo_refusals >= 8, "every PR must be refused solo repeatedly, got {solo_refusals}");
-        assert!(h.rejected().is_empty(), "repo-wide refusal rejected innocent PRs {:?}", h.rejected());
+        assert!(
+            solo_refusals >= 8,
+            "every PR must be refused solo repeatedly, got {solo_refusals}"
+        );
+        assert!(
+            h.rejected().is_empty(),
+            "repo-wide refusal rejected innocent PRs {:?}",
+            h.rejected()
+        );
         assert!(h.audits("remote_content_rejection_unattributed") >= 4);
         // Unattributed suspects are held with a growing (capped) backoff instead of spinning CI.
         assert!(h.state.parked_prs.values().any(|p| p.parks >= 4));
-        assert!(h.refusals.len() < 120, "{} refusals in 4h", h.refusals.len());
+        assert!(
+            h.refusals.len() < 120,
+            "{} refusals in 4h",
+            h.refusals.len()
+        );
 
         // Hook fixed: everything lands.
         for _ in 0..30 {
             h.tick(60, &|_| None, &|_| None);
         }
         assert_eq!(h.landed, (100..=103).collect::<BTreeSet<_>>());
-        assert!(h.state.remote_accept_evidence.is_empty() && h.state.remote_reject_counts.is_empty());
+        assert!(
+            h.state.remote_accept_evidence.is_empty() && h.state.remote_reject_counts.is_empty()
+        );
     }
 
     #[test]
@@ -6375,27 +6632,45 @@ mod tests {
                 .parked_prs
                 .keys()
                 .filter(|p| h.state.is_parked(**p, h.now))
-                .all(|p| h.state.infra_outage.as_ref().is_some_and(|o| o.benched.contains(p)))
+                .all(|p| {
+                    h.state
+                        .infra_outage
+                        .as_ref()
+                        .is_some_and(|o| o.benched.contains(p))
+                })
         };
         for tick in 0..120 {
             h.tick(30, &fail, &|_| None);
             // (The first few failures, before the outage is recognised, may park briefly.)
             if tick >= 20 {
-                assert!(only_benched(&h), "outage must not park PRs: {:?}", h.state.parked_prs);
+                assert!(
+                    only_benched(&h),
+                    "outage must not park PRs: {:?}",
+                    h.state.parked_prs
+                );
             }
             if let Some(o) = &h.state.infra_outage {
-                assert!(o.until.saturating_sub(h.now) <= 300, "shared backoff must cap at 5min");
+                assert!(
+                    o.until.saturating_sub(h.now) <= 300,
+                    "shared backoff must cap at 5min"
+                );
             }
         }
         assert!(h.landed.is_empty() && h.rejected().is_empty());
-        assert!(h.state.infra_outage.is_some(), "1h of failures across all PRs is an outage");
+        assert!(
+            h.state.infra_outage.is_some(),
+            "1h of failures across all PRs is an outage"
+        );
         assert_eq!(h.audits("infra_outage_declared"), 1);
         let attempts = h
             .log
             .iter()
             .filter(|e| matches!(e, Effect::AssembleBatch { .. }))
             .count();
-        assert!(attempts < 30, "{attempts} setup attempts in 1h: backoff must be shared");
+        assert!(
+            attempts < 30,
+            "{attempts} setup attempts in 1h: backoff must be shared"
+        );
 
         // Infra recovers: the first probe after the (<=5min) shared backoff starts a run, which lifts
         // everything at once; all PRs land right away instead of sitting out individual parks.
@@ -6406,7 +6681,12 @@ mod tests {
         }
         assert_eq!(h.landed, (110..=115).collect::<BTreeSet<_>>());
         assert!(h.state.infra_outage.is_none() && h.state.recent_setup_failures.is_empty());
-        assert!(h.state.parked_prs.keys().all(|p| !h.state.is_parked(*p, h.now)));
+        assert!(
+            h.state
+                .parked_prs
+                .keys()
+                .all(|p| !h.state.is_parked(*p, h.now))
+        );
         assert_eq!(h.audits("infra_outage_cleared"), 1);
     }
 
@@ -6426,8 +6706,14 @@ mod tests {
             h.tick(30, &fail, &|_| None);
         }
         assert_eq!(h.landed, BTreeSet::from([121, 122, 123]));
-        assert!(h.state.infra_outage.is_none(), "#120 alone must not keep the outage alive");
-        assert!(h.state.is_parked(120, h.now), "#120 keeps failing alone: parked as before");
+        assert!(
+            h.state.infra_outage.is_none(),
+            "#120 alone must not keep the outage alive"
+        );
+        assert!(
+            h.state.is_parked(120, h.now),
+            "#120 keeps failing alone: parked as before"
+        );
         assert!(h.rejected().is_empty());
     }
 
@@ -6477,7 +6763,11 @@ mod tests {
             "remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - 2 of 2 required status checks are expected.\n ! [remote rejected] main -> main (push declined due to repository rule violations)",
             "remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - Commits must have verified signatures.\n ! [remote rejected] main -> main (push declined due to repository rule violations)",
         ] {
-            assert_eq!(classify_remote_rejection(policy), RemoteRejectKind::Policy, "{policy}");
+            assert_eq!(
+                classify_remote_rejection(policy),
+                RemoteRejectKind::Policy,
+                "{policy}"
+            );
         }
     }
 
@@ -6533,8 +6823,15 @@ mod tests {
                 },
                 &cfg,
             );
-            assert!(!effs.iter().any(|e| matches!(e, Effect::AssembleBatch { .. })));
-            if effs.iter().any(|e| matches!(e, Effect::RejectPr { pr: 60, .. })) {
+            assert!(
+                !effs
+                    .iter()
+                    .any(|e| matches!(e, Effect::AssembleBatch { .. }))
+            );
+            if effs
+                .iter()
+                .any(|e| matches!(e, Effect::RejectPr { pr: 60, .. }))
+            {
                 emitted_at.push(now);
                 let _ = step(
                     &mut state,
@@ -6551,7 +6848,14 @@ mod tests {
         assert_eq!(&gaps[..6], &[30, 60, 120, 240, 480, 600]);
         assert!(gaps[6..].iter().all(|&g| g == 600), "{gaps:?}");
 
-        let _ = step(&mut state, Event::PrRejectionConfirmed { pr: 60, head_sha: pr.head_sha.clone() }, &cfg);
+        let _ = step(
+            &mut state,
+            Event::PrRejectionConfirmed {
+                pr: 60,
+                head_sha: pr.head_sha.clone(),
+            },
+            &cfg,
+        );
         assert!(state.pending_rejection_retry.is_empty());
     }
 
@@ -6604,7 +6908,10 @@ mod tests {
             )
         };
         let first = sync(&mut state, 50_000);
-        assert!(first.is_empty(), "first observation only stamps timestamps: {first:?}");
+        assert!(
+            first.is_empty(),
+            "first observation only stamps timestamps: {first:?}"
+        );
         assert_eq!(state.assembling[&0].assembled_at, 50_000);
         assert_eq!(state.landing_started_at.get(&6), Some(&50_000));
 
@@ -6616,11 +6923,14 @@ mod tests {
 
         // The reaped assembly counts as one transient failure (short scope backoff), then both PRs re-run.
         let rescheduled = sync(&mut state, 50_606);
-        assert!(rescheduled.iter().any(|e| matches!(
-            e,
-            Effect::AssembleBatch { candidates, .. }
-                if candidates.iter().map(|c| c.number).collect::<Vec<_>>() == vec![1, 2]
-        )), "{rescheduled:?}");
+        assert!(
+            rescheduled.iter().any(|e| matches!(
+                e,
+                Effect::AssembleBatch { candidates, .. }
+                    if candidates.iter().map(|c| c.number).collect::<Vec<_>>() == vec![1, 2]
+            )),
+            "{rescheduled:?}"
+        );
     }
 
     #[test]
@@ -6638,7 +6948,10 @@ mod tests {
         let distinct: BTreeSet<&String> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len(), "{keys:?}");
         // Every lane of the fast track shares one key regardless of scope.
-        assert_eq!(scope_backoff_key(Some("web"), true), scope_backoff_key(None, true));
+        assert_eq!(
+            scope_backoff_key(Some("web"), true),
+            scope_backoff_key(None, true)
+        );
     }
 
     fn sync_ev(now: UnixSecs, main: &str, open: &[CandidatePr]) -> Event {
@@ -6649,7 +6962,13 @@ mod tests {
         }
     }
 
-    fn assembled_ev(now: UnixSecs, batch_id: BatchId, slot: SlotId, base: &str, prs: Vec<PrNumber>) -> Event {
+    fn assembled_ev(
+        now: UnixSecs,
+        batch_id: BatchId,
+        slot: SlotId,
+        base: &str,
+        prs: Vec<PrNumber>,
+    ) -> Event {
         Event::BatchAssembled {
             now,
             batch_id,
@@ -6684,7 +7003,11 @@ mod tests {
                     slot,
                     candidates,
                     ..
-                } => Some((*batch_id, *slot, candidates.iter().map(|c| c.number).collect())),
+                } => Some((
+                    *batch_id,
+                    *slot,
+                    candidates.iter().map(|c| c.number).collect(),
+                )),
                 _ => None,
             })
             .collect()
@@ -6744,12 +7067,18 @@ mod tests {
         assert!(assembled_ids(&step(&mut state, sync_ev(300, "m0", &open), &cfg)).is_empty());
         let effs = step(&mut state, sync_ev(400, "m0", &open), &cfg);
         assert_eq!(
-            assembled_ids(&effs).into_iter().map(|(_, _, prs)| prs).collect::<Vec<_>>(),
+            assembled_ids(&effs)
+                .into_iter()
+                .map(|(_, _, prs)| prs)
+                .collect::<Vec<_>>(),
             vec![vec![1]],
             "benched P0 must probe again once nothing else is schedulable: {effs:?}"
         );
         assert!(
-            state.parked_prs.values().all(|p| p.until <= 400 + OUTAGE_BENCH_MAX_SECS),
+            state
+                .parked_prs
+                .values()
+                .all(|p| p.until <= 400 + OUTAGE_BENCH_MAX_SECS),
             "benches must be finite: {:?}",
             state.parked_prs
         );
@@ -6784,7 +7113,11 @@ mod tests {
         while now < 100 + 3_600 {
             now += 10;
             let mut queue: VecDeque<Event> = VecDeque::new();
-            queue.push_back(sync_ev(now, &main.0, &open.values().cloned().collect::<Vec<_>>()));
+            queue.push_back(sync_ev(
+                now,
+                &main.0,
+                &open.values().cloned().collect::<Vec<_>>(),
+            ));
             let done: Vec<(SlotId, BatchId)> = running
                 .iter()
                 .filter(|(_, (_, started))| now >= started + 120)
@@ -6872,7 +7205,8 @@ mod tests {
                             new_base,
                             candidates,
                         } => {
-                            let merged: Vec<PrNumber> = candidates.iter().map(|c| c.number).collect();
+                            let merged: Vec<PrNumber> =
+                                candidates.iter().map(|c| c.number).collect();
                             if merged.contains(&1) {
                                 p0_land_attempts += 1;
                                 queue.push_back(Event::BatchLandRejectedByRemote {
@@ -6881,7 +7215,8 @@ mod tests {
                                     detail: refusal.into(),
                                 });
                             } else {
-                                let tip = CommitSha(format!("restitch-{batch_id}-on-{}", new_base.0));
+                                let tip =
+                                    CommitSha(format!("restitch-{batch_id}-on-{}", new_base.0));
                                 main = tip.clone();
                                 for pr in &merged {
                                     open.remove(pr);
@@ -6904,12 +7239,19 @@ mod tests {
             }
         }
         // 60s -> 180s -> 600s ladder: ~7 refused pushes in 1h, not one per 120s CI cycle (~27).
-        assert!(p0_land_attempts <= 8, "P0 pushed {p0_land_attempts} times in 1h");
+        assert!(
+            p0_land_attempts <= 8,
+            "P0 pushed {p0_land_attempts} times in 1h"
+        );
         assert!(
             preempted_web <= p0_land_attempts,
             "{preempted_web} healthy web batches preempted for {p0_land_attempts} doomed P0 pushes"
         );
-        assert_eq!(landed, (10..30).collect::<BTreeSet<_>>(), "web lane must keep landing");
+        assert_eq!(
+            landed,
+            (10..30).collect::<BTreeSet<_>>(),
+            "web lane must keep landing"
+        );
     }
 
     #[test]
@@ -6937,14 +7279,26 @@ mod tests {
             .log
             .iter()
             .rev()
-            .take_while(|e| !matches!(e, Effect::Audit { kind, .. } if kind == "infra_outage_declared"))
+            .take_while(
+                |e| !matches!(e, Effect::Audit { kind, .. } if kind == "infra_outage_declared"),
+            )
             .filter(|e| matches!(e, Effect::AssembleBatch { .. }))
             .count();
-        assert!(attempts_after < 20, "{attempts_after} attempts: backoff must be shared again");
         assert!(
-            h.state.parked_prs.keys().filter(|p| h.state.is_parked(**p, h.now)).all(|p| {
-                h.state.infra_outage.as_ref().is_some_and(|o| o.benched.contains(p))
-            }),
+            attempts_after < 20,
+            "{attempts_after} attempts: backoff must be shared again"
+        );
+        assert!(
+            h.state
+                .parked_prs
+                .keys()
+                .filter(|p| h.state.is_parked(**p, h.now))
+                .all(|p| {
+                    h.state
+                        .infra_outage
+                        .as_ref()
+                        .is_some_and(|o| o.benched.contains(p))
+                }),
             "an outage only benches probes, never parks: {:?}",
             h.state.parked_prs
         );
@@ -6955,7 +7309,11 @@ mod tests {
         let cfg = single_slot_cfg(4);
         let old = mk_pr(40, Priority::P2, 1, 10);
         let mut state = QueueState::default();
-        let _ = step(&mut state, sync_ev(20, "m0", std::slice::from_ref(&old)), &cfg);
+        let _ = step(
+            &mut state,
+            sync_ev(20, "m0", std::slice::from_ref(&old)),
+            &cfg,
+        );
         let effs = step(
             &mut state,
             Event::BatchAssembled {
@@ -6971,14 +7329,24 @@ mod tests {
             },
             &cfg,
         );
-        assert!(effs.iter().any(|e| matches!(e, Effect::RejectPr { pr: 40, head_sha, .. } if *head_sha == old.head_sha)));
+        assert!(effs.iter().any(
+            |e| matches!(e, Effect::RejectPr { pr: 40, head_sha, .. } if *head_sha == old.head_sha)
+        ));
         // The author pushes a fix, which is tested and lands before the forge callback for the
         // old rejection arrives.
         let mut fixed = old.clone();
         fixed.head_sha = "sha-40-fixed".into();
-        let effs = step(&mut state, sync_ev(30, "m0", std::slice::from_ref(&fixed)), &cfg);
+        let effs = step(
+            &mut state,
+            sync_ev(30, "m0", std::slice::from_ref(&fixed)),
+            &cfg,
+        );
         let (bid, slot, _) = assembled_ids(&effs)[0].clone();
-        let _ = step(&mut state, assembled_ev(31, bid, slot, "m0", vec![40]), &cfg);
+        let _ = step(
+            &mut state,
+            assembled_ev(31, bid, slot, "m0", vec![40]),
+            &cfg,
+        );
         let _ = step(&mut state, finished_ev(32, slot, bid, true), &cfg);
         let _ = step(
             &mut state,
@@ -7001,10 +7369,21 @@ mod tests {
             },
             &cfg,
         );
-        assert!(state.pending_rejections.is_empty(), "{:?}", state.pending_rejections);
+        assert!(
+            state.pending_rejections.is_empty(),
+            "{:?}",
+            state.pending_rejections
+        );
         // The forge has not closed the merged PR yet: it must not be rejected at its merged SHA.
-        let effs = step(&mut state, sync_ev(40, "m1", std::slice::from_ref(&fixed)), &cfg);
-        assert!(!effs.iter().any(|e| matches!(e, Effect::RejectPr { .. })), "{effs:?}");
+        let effs = step(
+            &mut state,
+            sync_ev(40, "m1", std::slice::from_ref(&fixed)),
+            &cfg,
+        );
+        assert!(
+            !effs.iter().any(|e| matches!(e, Effect::RejectPr { .. })),
+            "{effs:?}"
+        );
     }
 
     #[test]
@@ -7012,7 +7391,11 @@ mod tests {
         let cfg = single_slot_cfg(4);
         let pr = mk_pr(1, Priority::P2, 1, 10);
         let mut state = QueueState::default();
-        let _ = step(&mut state, sync_ev(20, "m0", std::slice::from_ref(&pr)), &cfg);
+        let _ = step(
+            &mut state,
+            sync_ev(20, "m0", std::slice::from_ref(&pr)),
+            &cfg,
+        );
         let _ = step(
             &mut state,
             Event::BatchLandRejectedByRemote {
@@ -7022,7 +7405,10 @@ mod tests {
             },
             &cfg,
         );
-        assert!(state.scope_land_backoff_until.is_empty() && state.scope_land_backoff_strikes.is_empty());
+        assert!(
+            state.scope_land_backoff_until.is_empty()
+                && state.scope_land_backoff_strikes.is_empty()
+        );
     }
 
     #[test]
@@ -7039,7 +7425,12 @@ mod tests {
         for _ in 0..60 {
             h.tick(30, &fail, &|_| None);
         }
-        assert_eq!(h.audits("infra_outage_declared"), 1, "{:?}", h.state.parked_prs);
+        assert_eq!(
+            h.audits("infra_outage_declared"),
+            1,
+            "{:?}",
+            h.state.parked_prs
+        );
     }
 
     #[test]
@@ -7048,7 +7439,11 @@ mod tests {
         let p2 = mk_pr(1, Priority::P2, 1, 10);
         let p0 = mk_pr(2, Priority::P0, 1, 10);
         let mut state = QueueState::default();
-        let effs = step(&mut state, sync_ev(20, "m0", std::slice::from_ref(&p2)), &cfg);
+        let effs = step(
+            &mut state,
+            sync_ev(20, "m0", std::slice::from_ref(&p2)),
+            &cfg,
+        );
         let (bid, slot, _) = assembled_ids(&effs)[0].clone();
         let _ = step(&mut state, assembled_ev(21, bid, slot, "m0", vec![1]), &cfg);
         // The P0 suspect's solo park has just ended at the same head.
@@ -7074,7 +7469,10 @@ mod tests {
         // #70 breaks assembly ("transient") whenever it is included. Fresh PRs keep arriving.
         let mut h = Harness::new(
             single_slot_cfg(4),
-            vec![mk_pr(70, Priority::P2, 1, 10), mk_pr(71, Priority::P2, 1, 11)],
+            vec![
+                mk_pr(70, Priority::P2, 1, 10),
+                mk_pr(71, Priority::P2, 1, 11),
+            ],
         );
         let fail_bad = |prs: &[PrNumber]| prs.contains(&70).then_some(false);
         let mut first_park_at_log = None;
@@ -7089,13 +7487,18 @@ mod tests {
         let retries: Vec<Vec<PrNumber>> = h.log[start..]
             .iter()
             .filter_map(|e| match e {
-                Effect::AssembleBatch { candidates, .. } if candidates.iter().any(|c| c.number == 70) => {
+                Effect::AssembleBatch { candidates, .. }
+                    if candidates.iter().any(|c| c.number == 70) =>
+                {
                     Some(candidates.iter().map(|c| c.number).collect())
                 }
                 _ => None,
             })
             .collect();
-        assert!(retries.len() >= 2, "#70 must be retried after its parks: {retries:?}");
+        assert!(
+            retries.len() >= 2,
+            "#70 must be retried after its parks: {retries:?}"
+        );
         assert!(
             retries.iter().all(|prs| prs == &vec![70]),
             "an unparked suspect must retry solo, never rejoin a batch: {retries:?}"
@@ -7117,7 +7520,10 @@ mod tests {
         let _ = step(&mut state, sync_ev(30, "m1", &open), &cfg);
         // ...the run passes and parks as completed with another inspection, also lost.
         let effs = step(&mut state, finished_ev(40, slot, bid, true), &cfg);
-        assert!(effs.iter().any(|e| matches!(e, Effect::InspectMainDrift { .. })));
+        assert!(
+            effs.iter()
+                .any(|e| matches!(e, Effect::InspectMainDrift { .. }))
+        );
         assert!(step(&mut state, sync_ev(50, "m1", &open), &cfg).is_empty());
         assert!(step(&mut state, sync_ev(649, "m1", &open), &cfg).is_empty());
         let effs = step(&mut state, sync_ev(650, "m1", &open), &cfg);
@@ -7146,7 +7552,11 @@ mod tests {
             },
             &cfg,
         );
-        assert!(effs.iter().any(|e| matches!(e, Effect::RestitchAndLand { batch_id, .. } if *batch_id == bid)), "{effs:?}");
+        assert!(
+            effs.iter()
+                .any(|e| matches!(e, Effect::RestitchAndLand { batch_id, .. } if *batch_id == bid)),
+            "{effs:?}"
+        );
     }
 
     #[test]
@@ -7161,26 +7571,56 @@ mod tests {
         let p1 = mk_pr(1, Priority::P2, 1, 10);
         let p2 = mk_pr(2, Priority::P2, 1, 11);
         let mut state = QueueState::default();
-        let effs = step(&mut state, sync_ev(20, "m0", std::slice::from_ref(&p1)), &cfg);
+        let effs = step(
+            &mut state,
+            sync_ev(20, "m0", std::slice::from_ref(&p1)),
+            &cfg,
+        );
         let (parent, pslot, _) = assembled_ids(&effs)[0].clone();
-        let _ = step(&mut state, assembled_ev(21, parent, pslot, "m0", vec![1]), &cfg);
-        let effs = step(&mut state, sync_ev(22, "m0", &[p1.clone(), p2.clone()]), &cfg);
+        let _ = step(
+            &mut state,
+            assembled_ev(21, parent, pslot, "m0", vec![1]),
+            &cfg,
+        );
+        let effs = step(
+            &mut state,
+            sync_ev(22, "m0", &[p1.clone(), p2.clone()]),
+            &cfg,
+        );
         let (child, cslot, _) = assembled_ids(&effs)[0].clone();
-        let _ = step(&mut state, assembled_ev(23, child, cslot, "tip-parent", vec![2]), &cfg);
-        assert_eq!(state.active_batches[&cslot].speculative_parent, Some(parent));
+        let _ = step(
+            &mut state,
+            assembled_ev(23, child, cslot, "tip-parent", vec![2]),
+            &cfg,
+        );
+        assert_eq!(
+            state.active_batches[&cslot].speculative_parent,
+            Some(parent)
+        );
         // Child passes first and waits; the parent passes and starts landing.
         let _ = step(&mut state, finished_ev(30, cslot, child, true), &cfg);
         assert!(state.active_batches[&cslot].completed_waiting_for_parent);
         let effs = step(&mut state, finished_ev(31, pslot, parent, true), &cfg);
         assert!(effs.iter().any(|e| matches!(e, Effect::LandBatch { .. })));
         // The parent's only PR is closed while landing; its land callback never arrives.
-        let _ = step(&mut state, sync_ev(40, "m0", std::slice::from_ref(&p2)), &cfg);
-        let _ = step(&mut state, sync_ev(41, "m0", std::slice::from_ref(&p2)), &cfg);
+        let _ = step(
+            &mut state,
+            sync_ev(40, "m0", std::slice::from_ref(&p2)),
+            &cfg,
+        );
+        let _ = step(
+            &mut state,
+            sync_ev(41, "m0", std::slice::from_ref(&p2)),
+            &cfg,
+        );
         assert!(
             state.active_batches.values().all(|b| b.id != child),
             "orphaned child must not hold its slot forever: {:?}",
             state.active_batches
         );
-        assert!(state.prs_in_flight().contains(&2), "#2 must be re-tested on main");
+        assert!(
+            state.prs_in_flight().contains(&2),
+            "#2 must be re-tested on main"
+        );
     }
 }

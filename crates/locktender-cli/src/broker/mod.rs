@@ -607,14 +607,27 @@ mod tests {
         // repo-beta's SSH transport accepts the connection and never answers.
         let beta_bare = instances[1].orch.git.bare_dir().to_path_buf();
         run_git(&beta_bare, &["config", "core.sshCommand", "sleep 600 #"]);
-        run_git(&beta_bare, &["remote", "set-url", "origin", "ssh://git@unreachable/beta.git"]);
+        run_git(
+            &beta_bare,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "ssh://git@unreachable/beta.git",
+            ],
+        );
 
         let mut broker = MultiRepoBroker::new(instances);
         let t0 = Instant::now();
         let mut now = 1_000u64;
         while !landed(&broker.instances[0]) {
-            assert!(t0.elapsed() < Duration::from_secs(20), "repo-alpha is stalled by repo-beta");
-            broker.tick_all(now, Instant::now(), &["*".to_owned()]).await;
+            assert!(
+                t0.elapsed() < Duration::from_secs(20),
+                "repo-alpha is stalled by repo-beta"
+            );
+            broker
+                .tick_all(now, Instant::now(), &["*".to_owned()])
+                .await;
             now += 1;
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -622,8 +635,14 @@ mod tests {
 
         broker.shutdown_all().await;
         let stopping = Instant::now();
-        while matches!(broker.instances[1].advance_fetch(false).await, FetchStep::Running) {
-            assert!(stopping.elapsed() < Duration::from_secs(5), "fetch outlived shutdown");
+        while matches!(
+            broker.instances[1].advance_fetch(false).await,
+            FetchStep::Running
+        ) {
+            assert!(
+                stopping.elapsed() < Duration::from_secs(5),
+                "fetch outlived shutdown"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }

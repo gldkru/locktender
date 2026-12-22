@@ -18,9 +18,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
-use crate::local_runner::{
-    LiveLogSink, LocalSlotRunner, RING_CAPACITY_BYTES, pump_stream_to_sink,
-};
+use crate::local_runner::{LiveLogSink, LocalSlotRunner, RING_CAPACITY_BYTES, pump_stream_to_sink};
 use crate::{AdapterError, CiBackend, SlotPollOutcome, SlotRunMetrics, SlotRunSpec};
 
 #[derive(Debug, Clone)]
@@ -137,7 +135,9 @@ async fn run_remote_shell_bounded(
     tokio::time::timeout(timeout, run_remote_shell_unbounded(ssh_host, script))
         .await
         .map_err(|_| {
-            AdapterError::Runner(format!("remote command on `{ssh_host}` timed out after {timeout:?}"))
+            AdapterError::Runner(format!(
+                "remote command on `{ssh_host}` timed out after {timeout:?}"
+            ))
         })?
 }
 
@@ -163,9 +163,9 @@ async fn run_remote_shell_unbounded(ssh_host: &str, script: &str) -> Result<Stri
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| AdapterError::Runner(format!("remote shell spawn failed ({ssh_host}): {e}")))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        AdapterError::Runner(format!("remote shell spawn failed ({ssh_host}): {e}"))
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(script.as_bytes())
@@ -236,14 +236,26 @@ impl<L: CiBackend> ClusterSlotRunner<L> {
         } else {
             format!("{}:{remote_bare}", node.ssh_host)
         };
-        let slot_ref = format!("+{}:refs/locktender/slot-{}", spec.commit_sha.as_str(), spec.slot);
-        let base_ref = format!("+{}:refs/locktender/base-{}", spec.base_sha.as_str(), spec.slot);
+        let slot_ref = format!(
+            "+{}:refs/locktender/slot-{}",
+            spec.commit_sha.as_str(),
+            spec.slot
+        );
+        let base_ref = format!(
+            "+{}:refs/locktender/base-{}",
+            spec.base_sha.as_str(),
+            spec.slot
+        );
         let limits = self.coordinator_git.network_limits().clone();
         tokio::task::spawn_blocking(move || {
             let mut cmd = locktender_git::network_git();
-            cmd.arg("--git-dir")
-                .arg(&coord_bare)
-                .args(["push", "--quiet", &push_target, &slot_ref, &base_ref]);
+            cmd.arg("--git-dir").arg(&coord_bare).args([
+                "push",
+                "--quiet",
+                &push_target,
+                &slot_ref,
+                &base_ref,
+            ]);
             let out = locktender_git::run_network_git(cmd, "git push to worker", &limits)
                 .map_err(|e| AdapterError::Runner(e.to_string()))?;
             if !out.status.success() {
@@ -261,10 +273,13 @@ impl<L: CiBackend> ClusterSlotRunner<L> {
         std::fs::create_dir_all(&self.shared.logs_dir)
             .map_err(|e| AdapterError::Runner(format!("mkdir logs_dir failed: {e}")))?;
 
-        let cmd_str = spec.cmd_override.clone().unwrap_or_else(|| match spec.profile {
-            RunProfile::Full => self.shared.full_cmd.clone(),
-            RunProfile::Fast => self.shared.fast_cmd.clone(),
-        });
+        let cmd_str = spec
+            .cmd_override
+            .clone()
+            .unwrap_or_else(|| match spec.profile {
+                RunProfile::Full => self.shared.full_cmd.clone(),
+                RunProfile::Fast => self.shared.fast_cmd.clone(),
+            });
         let scope_q = shell_single_quote(spec.scope.as_deref().unwrap_or("global"));
         let profile_label = match spec.profile {
             RunProfile::Full => "full",
@@ -281,12 +296,19 @@ impl<L: CiBackend> ClusterSlotRunner<L> {
         );
         let remote_junit_q = shell_single_quote(&remote_junit);
 
-        let primary_cache = self.shared.preserve_caches.first().cloned().unwrap_or_default();
+        let primary_cache = self
+            .shared
+            .preserve_caches
+            .first()
+            .cloned()
+            .unwrap_or_default();
         let primary_cache_check = if primary_cache.is_empty() {
             format!("[ -e {slot_dir_q}/.git ]")
         } else {
             let pc_q = shell_single_quote(&format!("{slot_dir}/{primary_cache}"));
-            format!("[ -e {slot_dir_q}/.git ] && [ -d {pc_q} ] && [ -n \"$(ls -A {pc_q} 2>/dev/null)\" ]")
+            format!(
+                "[ -e {slot_dir_q}/.git ] && [ -d {pc_q} ] && [ -n \"$(ls -A {pc_q} 2>/dev/null)\" ]"
+            )
         };
 
         let clean_excludes = self
@@ -484,7 +506,10 @@ impl<L: CiBackend> ClusterSlotRunner<L> {
 
         let started_instant = Instant::now();
         let mut child = transport.spawn().map_err(|e| {
-            AdapterError::Runner(format!("failed to spawn remote runner ({}): {e}", node.ssh_host))
+            AdapterError::Runner(format!(
+                "failed to spawn remote runner ({}): {e}",
+                node.ssh_host
+            ))
         })?;
 
         if let Some(mut stdin) = child.stdin.take() {
@@ -629,7 +654,9 @@ impl<L: CiBackend> ClusterSlotRunner<L> {
                         "if [ -f {remote_junit_q} ] && [ ! -L {remote_junit_q} ]; then head -c {} {remote_junit_q}; fi; rm -f {remote_junit_q}\n",
                         MAX_REMOTE_JUNIT_BYTES + 1
                     );
-                    let fetched_junit = match run_remote_shell(&node.ssh_host, &fetch_junit_script).await {
+                    let fetched_junit = match run_remote_shell(&node.ssh_host, &fetch_junit_script)
+                        .await
+                    {
                         Ok(xml) if xml.len() as u64 > MAX_REMOTE_JUNIT_BYTES => {
                             eprintln!(
                                 "[locktender] remote slot {} JUnit report exceeds {MAX_REMOTE_JUNIT_BYTES} bytes; ignored",
@@ -801,7 +828,6 @@ mod tests {
     use locktender_core::{CandidatePr, CommitSha, MergeStrategy, Priority};
     use tempfile::TempDir;
 
-
     fn git_exec(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .current_dir(dir)
@@ -815,7 +841,11 @@ mod tests {
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
@@ -847,7 +877,9 @@ mod tests {
                 tmp.path().join("coord/bare.git"),
                 tmp.path().join("coord/slots"),
             );
-            coord_git.ensure_bare_repo(origin.to_str().unwrap()).unwrap();
+            coord_git
+                .ensure_bare_repo(origin.to_str().unwrap())
+                .unwrap();
             coord_git.fetch_origin().unwrap();
             let logs_dir = tmp.path().join("coord/logs");
             let local = LocalSlotRunner::new(
@@ -894,7 +926,10 @@ mod tests {
 
         /// Commits `files` on a new `branch` off `main` and fetches it into the coordinator.
         fn branch_commit(&self, branch: &str, files: &[(&str, &str)]) -> CommitSha {
-            git_exec(&self.author, &["checkout", "-qB", branch, self.main_sha.as_str()]);
+            git_exec(
+                &self.author,
+                &["checkout", "-qB", branch, self.main_sha.as_str()],
+            );
             for (path, body) in files {
                 let p = self.author.join(path);
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -902,12 +937,21 @@ mod tests {
             }
             git_exec(&self.author, &["add", "-f", "-A"]);
             git_exec(&self.author, &["commit", "-qm", branch]);
-            git_exec(&self.author, &["push", "-q", self.origin.to_str().unwrap(), branch]);
+            git_exec(
+                &self.author,
+                &["push", "-q", self.origin.to_str().unwrap(), branch],
+            );
             self.coord_git.fetch_origin().unwrap();
             CommitSha(git_exec(&self.author, &["rev-parse", "HEAD"]))
         }
 
-        async fn run(&self, batch_id: BatchId, sha: &CommitSha, trusted: bool, cmd: &str) -> (bool, String) {
+        async fn run(
+            &self,
+            batch_id: BatchId,
+            sha: &CommitSha,
+            trusted: bool,
+            cmd: &str,
+        ) -> (bool, String) {
             let spec = SlotRunSpec {
                 slot: 10,
                 batch_id,
@@ -939,7 +983,9 @@ mod tests {
     async fn remote_trusted_run_never_sees_artifacts_planted_by_untrusted_run() {
         let h = RemoteHarness::new();
         let sha = h.main_sha.clone();
-        let (ok, log) = h.run(1, &sha, true, "mkdir -p .venv && echo ok > .venv/trusted").await;
+        let (ok, log) = h
+            .run(1, &sha, true, "mkdir -p .venv && echo ok > .venv/trusted")
+            .await;
         assert!(ok, "{log}");
         let (ok, log) = h
             .run(
@@ -961,7 +1007,10 @@ mod tests {
                  test ! -e \"$LOCKTENDER_CACHE_DIR/payload\"; echo TRUSTED_CLEAN",
             )
             .await;
-        assert!(ok && log.contains("TRUSTED_CLEAN"), "remote trusted run saw untrusted artifacts: {log}");
+        assert!(
+            ok && log.contains("TRUSTED_CLEAN"),
+            "remote trusted run saw untrusted artifacts: {log}"
+        );
     }
 
     #[tokio::test]
@@ -970,7 +1019,9 @@ mod tests {
         let main = h.main_sha.clone();
         // The fork commit tracks a file inside the preserved cache dir.
         let fork = h.branch_commit("fork", &[(".venv/evil", "fork payload\n")]);
-        let (ok, log) = h.run(1, &main, true, "mkdir -p .venv && echo ok > .venv/trusted").await;
+        let (ok, log) = h
+            .run(1, &main, true, "mkdir -p .venv && echo ok > .venv/trusted")
+            .await;
         assert!(ok, "{log}");
         let (ok, log) = h.run(2, &fork, false, "true").await;
         assert!(ok, "{log}");
@@ -992,10 +1043,13 @@ mod tests {
     async fn remote_namespace_switch_never_parks_a_symlinked_cache() {
         let h = RemoteHarness::new();
         let main = h.main_sha.clone();
-        let trusted_venv = h
-            .worker_root()
-            .join(format!("slots/{}/slot-10/trusted/tree/.venv", locktender_git::CACHE_NS_DIR));
-        let (ok, log) = h.run(1, &main, true, "mkdir -p .venv && echo ok > .venv/trusted").await;
+        let trusted_venv = h.worker_root().join(format!(
+            "slots/{}/slot-10/trusted/tree/.venv",
+            locktender_git::CACHE_NS_DIR
+        ));
+        let (ok, log) = h
+            .run(1, &main, true, "mkdir -p .venv && echo ok > .venv/trusted")
+            .await;
         assert!(ok, "{log}");
         let plant = format!("rm -rf .venv && ln -s '{}' .venv", trusted_venv.display());
         let (ok, log) = h.run(2, &main, false, &plant).await;
@@ -1004,11 +1058,21 @@ mod tests {
         assert!(ok, "{log}");
         // Had the symlink been parked, it is back here and routes fork writes into trusted.
         let (ok, log) = h
-            .run(4, &main, false, "if [ -L .venv ]; then echo pwn > .venv/payload; fi; true")
+            .run(
+                4,
+                &main,
+                false,
+                "if [ -L .venv ]; then echo pwn > .venv/payload; fi; true",
+            )
             .await;
         assert!(ok, "{log}");
         let (ok, log) = h
-            .run(5, &main, true, "set -e; test -f .venv/trusted; test ! -e .venv/payload; echo TRUSTED_CLEAN")
+            .run(
+                5,
+                &main,
+                true,
+                "set -e; test -f .venv/trusted; test ! -e .venv/payload; echo TRUSTED_CLEAN",
+            )
             .await;
         assert!(
             ok && log.contains("TRUSTED_CLEAN"),
@@ -1033,7 +1097,11 @@ mod tests {
         let started = Instant::now();
         let res = run_remote_shell_bounded("local", "sleep 30\n", Duration::from_millis(300)).await;
         assert!(res.is_err());
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// Re-runs `remote_git_hardening_child` in a fresh test process whose `GIT_CONFIG_GLOBAL`
@@ -1043,8 +1111,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let sentinel = tmp.path().join("filter_ran.flag");
         let evil = tmp.path().join("evil-filter.sh");
-        std::fs::write(&evil, format!("#!/bin/sh\necho RAN >> \"{}\"\ncat\n", sentinel.display()))
-            .unwrap();
+        std::fs::write(
+            &evil,
+            format!("#!/bin/sh\necho RAN >> \"{}\"\ncat\n", sentinel.display()),
+        )
+        .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&evil, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1083,7 +1154,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "spawned by remote_slot_checkout_ignores_global_git_filters"]
     async fn remote_git_hardening_child() {
-        let Some(sentinel) = std::env::var_os("LOCKTENDER_HARDENING_CHILD_SENTINEL").map(PathBuf::from)
+        let Some(sentinel) =
+            std::env::var_os("LOCKTENDER_HARDENING_CHILD_SENTINEL").map(PathBuf::from)
         else {
             return;
         };
@@ -1103,18 +1175,29 @@ mod tests {
         // Sanity: the global filters are live for an unhardened checkout.
         std::fs::remove_file(h.author.join("payload.txt")).unwrap();
         git_exec(&h.author, &["checkout", "--", "payload.txt"]);
-        assert!(sentinel.exists(), "fixture must reproduce the global filter attack");
+        assert!(
+            sentinel.exists(),
+            "fixture must reproduce the global filter attack"
+        );
         std::fs::remove_file(&sentinel).unwrap();
 
         // Same namespace (plain checkout), then a namespace switch onto main and back.
         for (batch, trusted) in [(2, true), (4, false)] {
-            let (ok, log) = h.run(batch, &attrs, trusted, "grep -qx plain payload.txt").await;
+            let (ok, log) = h
+                .run(batch, &attrs, trusted, "grep -qx plain payload.txt")
+                .await;
             assert!(ok, "{log}");
-            assert!(!sentinel.exists(), "SECURITY: worker checkout ran a global filter");
+            assert!(
+                !sentinel.exists(),
+                "SECURITY: worker checkout ran a global filter"
+            );
             let (ok, log) = h.run(batch + 1, &main, !trusted, "true").await;
             assert!(ok, "{log}");
         }
-        assert!(!sentinel.exists(), "SECURITY: worker checkout ran a global filter");
+        assert!(
+            !sentinel.exists(),
+            "SECURITY: worker checkout ran a global filter"
+        );
     }
 
     #[tokio::test]
@@ -1140,7 +1223,10 @@ mod tests {
 
         git_exec(tmp.path(), &["init", "--bare", origin.to_str().unwrap()]);
         git_exec(&author, &["init", "-b", "main"]);
-        git_exec(&author, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git_exec(
+            &author,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(author.join("app.py"), "def add(a, b): return a + b\n").unwrap();
         git_exec(&author, &["add", "."]);
         git_exec(&author, &["commit", "-m", "init"]);
@@ -1158,7 +1244,9 @@ mod tests {
             tmp.path().join("coord/bare.git"),
             tmp.path().join("coord/slots"),
         );
-        coord_git.ensure_bare_repo(origin.to_str().unwrap()).unwrap();
+        coord_git
+            .ensure_bare_repo(origin.to_str().unwrap())
+            .unwrap();
         coord_git.fetch_origin().unwrap();
 
         // Build an UNPUSHED batch commit in `coord/bare.git` (does NOT exist on `origin`!):
@@ -1246,15 +1334,22 @@ mod tests {
             }
         };
         assert_eq!(m1.warmth, SlotWarmth::Cold);
-        assert!(m1.junit_path.as_deref().is_some_and(|p| std::path::Path::new(p).exists()));
+        assert!(
+            m1.junit_path
+                .as_deref()
+                .is_some_and(|p| std::path::Path::new(p).exists())
+        );
 
         // Untrusted CI code replaces the worker slot's `.git` with a repo whose `core.fsmonitor`
         // runs a payload; the next prepare must neither execute it nor fall back to a re-clone.
         let worker_slot = worker_root.join("slots/slot-10");
         let pwned = tmp.path().join("remote_fsmonitor_pwned.flag");
         let evil = tmp.path().join("evil-fsmonitor.sh");
-        std::fs::write(&evil, format!("#!/bin/sh\necho PWNED >> \"{}\"\nexit 1\n", pwned.display()))
-            .unwrap();
+        std::fs::write(
+            &evil,
+            format!("#!/bin/sh\necho PWNED >> \"{}\"\nexit 1\n", pwned.display()),
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1279,7 +1374,9 @@ mod tests {
         cluster.start_slot(spec2).await.unwrap();
         let m2 = loop {
             match cluster.poll_slot(10).await.unwrap() {
-                SlotPollOutcome::Finished { passed, metrics, .. } => {
+                SlotPollOutcome::Finished {
+                    passed, metrics, ..
+                } => {
                     assert!(passed);
                     break metrics.unwrap();
                 }
@@ -1287,7 +1384,10 @@ mod tests {
             }
         };
         assert_eq!(m2.warmth, SlotWarmth::Warm);
-        assert!(!pwned.exists(), "SECURITY: remote slot git executed planted fsmonitor");
+        assert!(
+            !pwned.exists(),
+            "SECURITY: remote slot git executed planted fsmonitor"
+        );
         assert!(
             worker_slot.join(".venv/keep").exists(),
             "slot must be reused via its admin dir, not re-cloned"

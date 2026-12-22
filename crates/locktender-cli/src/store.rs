@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use locktender_core::{
-    BatchId, CommitSha, Priority, PrNumber, QueueState, RejectionReason, RunProfile, SlotId,
+    BatchId, CommitSha, PrNumber, Priority, QueueState, RejectionReason, RunProfile, SlotId,
     SlotWarmth, UnixSecs,
 };
 pub use locktender_resources::{ProfileCalibration, ResourceSampleInput, TelemetryPressureStats};
@@ -500,7 +500,11 @@ impl SqliteStore {
         Ok(n > 0)
     }
 
-    pub fn list_branch_tickets(&self, status_filter: Option<&str>, limit: usize) -> anyhow::Result<Vec<BranchTicket>> {
+    pub fn list_branch_tickets(
+        &self,
+        status_filter: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<BranchTicket>> {
         let sql = if status_filter.is_some() {
             "SELECT id, branch, priority_json, status, head_sha, rejection_detail, enqueued_at, updated_at, author, expected_head
              FROM branch_tickets WHERE status = ?1 ORDER BY updated_at DESC, id ASC LIMIT ?2"
@@ -668,9 +672,8 @@ impl SqliteStore {
                          ORDER BY id DESC
                          LIMIT 50",
                     )?;
-                    let rows = stmt.query_map(
-                        params![&scope_str, profile_str, warmth.as_str()],
-                        |row| {
+                    let rows =
+                        stmt.query_map(params![&scope_str, profile_str, warmth.as_str()], |row| {
                             let dur: i64 = row.get(0)?;
                             let ram: i64 = row.get(1)?;
                             let pgid_rss: i64 = row.get(2)?;
@@ -681,8 +684,7 @@ impl SqliteStore {
                                 pgid_rss.max(0) as u64,
                                 load.max(0.0),
                             ))
-                        },
-                    )?;
+                        })?;
 
                     let mut durs = Vec::new();
                     let mut rams = Vec::new();
@@ -758,7 +760,9 @@ impl SqliteStore {
                     quarantined_at, expires_at, reason, plugin_notified_at
              FROM flaky_tests WHERE test_id = ?1",
         )?;
-        Ok(stmt.query_row(params![test_id], Self::map_flaky_row).optional()?)
+        Ok(stmt
+            .query_row(params![test_id], Self::map_flaky_row)
+            .optional()?)
     }
 
     pub fn list_flaky_tests(&self, limit: usize) -> anyhow::Result<Vec<FlakyTestRecord>> {
@@ -979,8 +983,8 @@ impl SqliteStore {
             let mut attempts = Vec::new();
             for r in rows {
                 let (bid, br_raw) = r?;
-                let parsed_branches: Vec<String> = serde_json::from_str(&br_raw)
-                    .unwrap_or_else(|_| {
+                let parsed_branches: Vec<String> =
+                    serde_json::from_str(&br_raw).unwrap_or_else(|_| {
                         br_raw
                             .split(',')
                             .map(|s| s.trim().to_owned())
@@ -1008,9 +1012,7 @@ impl SqliteStore {
             let was_active = existing
                 .as_ref()
                 .is_some_and(|e| e.status == "active" || e.status == "quarantined");
-            let was_quarantined = existing
-                .as_ref()
-                .is_some_and(|e| e.status == "quarantined");
+            let was_quarantined = existing.as_ref().is_some_and(|e| e.status == "quarantined");
             let prev_notified = if was_active {
                 existing.as_ref().map_or(0, |e| e.last_notified_count)
             } else {
@@ -1180,9 +1182,7 @@ impl SqliteStore {
             )?;
 
             let existing = self.get_flaky_test(test_id)?;
-            let was_quarantined = existing
-                .as_ref()
-                .is_some_and(|e| e.status == "quarantined");
+            let was_quarantined = existing.as_ref().is_some_and(|e| e.status == "quarantined");
 
             let should_quarantine = cfg.enabled
                 && is_quarantinable_test_id(test_id)
@@ -1196,12 +1196,16 @@ impl SqliteStore {
             let q_at = if !was_quarantined && should_quarantine {
                 Some(now as i64)
             } else {
-                existing.as_ref().and_then(|e| e.quarantined_at.map(|v| v as i64))
+                existing
+                    .as_ref()
+                    .and_then(|e| e.quarantined_at.map(|v| v as i64))
             };
             let exp_at = if !was_quarantined && should_quarantine {
                 Some((now + ttl_secs) as i64)
             } else {
-                existing.as_ref().and_then(|e| e.expires_at.map(|v| v as i64))
+                existing
+                    .as_ref()
+                    .and_then(|e| e.expires_at.map(|v| v as i64))
             };
             let reason = if !was_quarantined && should_quarantine {
                 Some(format!(
@@ -1626,7 +1630,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let store = SqliteStore::open(&tmp.path().join("state.db")).unwrap();
         for ts in [10, 20, 1_000] {
-            store.record_audit(ts, "batch_landed", Some(ts), 3, "").unwrap();
+            store
+                .record_audit(ts, "batch_landed", Some(ts), 3, "")
+                .unwrap();
         }
         for ts in 1..=60 {
             store
@@ -1770,13 +1776,28 @@ mod tests {
         let t_name = "page_lifecycle_races::two_panes_undo".to_string();
 
         let q1 = store
-            .record_proven_flakes(1000, &f_cfg, &f_ctx, std::slice::from_ref(&t_name), Some("Headless UI"))
+            .record_proven_flakes(
+                1000,
+                &f_cfg,
+                &f_ctx,
+                std::slice::from_ref(&t_name),
+                Some("Headless UI"),
+            )
             .unwrap();
         assert!(q1.is_empty(), "1st flake stays in observed state");
-        assert_eq!(store.get_flaky_test(&t_name).unwrap().unwrap().status, "observed");
+        assert_eq!(
+            store.get_flaky_test(&t_name).unwrap().unwrap().status,
+            "observed"
+        );
 
         let q2 = store
-            .record_proven_flakes(1200, &f_cfg, &f_ctx, std::slice::from_ref(&t_name), Some("Headless UI"))
+            .record_proven_flakes(
+                1200,
+                &f_cfg,
+                &f_ctx,
+                std::slice::from_ref(&t_name),
+                Some("Headless UI"),
+            )
             .unwrap();
         assert_eq!(q2.len(), 1, "2nd flake transitions test to quarantined");
         assert_eq!(
@@ -1786,7 +1807,12 @@ mod tests {
 
         // Defanged quarantine hit saves a 20m retry and increments saved_retries!
         store
-            .record_quarantine_hits_and_clean_pass(1300, &f_cfg, &f_ctx, std::slice::from_ref(&t_name))
+            .record_quarantine_hits_and_clean_pass(
+                1300,
+                &f_cfg,
+                &f_ctx,
+                std::slice::from_ref(&t_name),
+            )
             .unwrap();
         assert_eq!(store.flaky_summary(1305).unwrap().saved_retries, 1);
 
@@ -1799,7 +1825,10 @@ mod tests {
             .record_quarantine_hits_and_clean_pass(1500, &f_cfg, &f_ctx, &[])
             .unwrap();
         assert_eq!(store.flaky_summary(1505).unwrap().quarantined_count, 0);
-        assert_eq!(store.get_flaky_test(&t_name).unwrap().unwrap().status, "resolved");
+        assert_eq!(
+            store.get_flaky_test(&t_name).unwrap().unwrap().status,
+            "resolved"
+        );
 
         // Cross-batch `main-flake` lifecycle:
         // Batch #38 (`feat/upload`) -> count=1 (no alert yet).
@@ -1811,7 +1840,8 @@ mod tests {
         mf_cfg.main_flake_batch_threshold = 2;
         mf_cfg.main_flake_auto_quarantine = true;
         mf_cfg.main_flake_quarantine_ttl_hours = 6;
-        let mf_tid = "persistence_history::concurrency::nodes_starting_together_seed_once".to_string();
+        let mf_tid =
+            "persistence_history::concurrency::nodes_starting_together_seed_once".to_string();
 
         let ctx_a = FlakeBatchContext {
             batch_id: 38,
@@ -1869,7 +1899,8 @@ mod tests {
         );
 
         // Landing a fix touching `persistence_history` lifts the main-flake quarantine automatically:
-        let fix_diff = BTreeSet::from(["crates/server/tests/persistence_history/support.rs".into()]);
+        let fix_diff =
+            BTreeSet::from(["crates/server/tests/persistence_history/support.rs".into()]);
         let resolved = store
             .resolve_main_flakes_touched_by_diff(
                 2200,
@@ -1889,7 +1920,8 @@ mod tests {
     }
 
     #[test]
-    fn daemon_boot_recovery_clears_interrupted_landing_and_assembling_while_preserving_policy_holds() {
+    fn daemon_boot_recovery_clears_interrupted_landing_and_assembling_while_preserving_policy_holds()
+     {
         let tmp = tempfile::TempDir::new().unwrap();
         let db_path = tmp.path().join("boot.db");
         let store = SqliteStore::open(&db_path).unwrap();

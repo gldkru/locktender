@@ -470,10 +470,7 @@ impl AppConfig {
                 }
             }
             if resolver.strategy == ConflictResolveStrategy::Regenerate
-                && resolver
-                    .cmd
-                    .as_deref()
-                    .is_none_or(|c| c.trim().is_empty())
+                && resolver.cmd.as_deref().is_none_or(|c| c.trim().is_empty())
             {
                 bail!(
                     "conflict resolver `{}` in {} uses `strategy = \"regenerate\"` and requires a non-empty `cmd`",
@@ -494,11 +491,17 @@ impl AppConfig {
             parsed.flaky.languages_dir.as_deref(),
             &parsed.flaky.custom_failure_prefixes,
         ) {
-            bail!("invalid `[flaky] languages_dir` in {}: {err}", path.display());
+            bail!(
+                "invalid `[flaky] languages_dir` in {}: {err}",
+                path.display()
+            );
         }
         for plugin in &parsed.plugins {
             if plugin.name.trim().is_empty() {
-                bail!("`[[plugins]]` entry in {} requires a non-empty `name`", path.display());
+                bail!(
+                    "`[[plugins]]` entry in {} requires a non-empty `name`",
+                    path.display()
+                );
             }
             if plugin.cmd.as_deref().is_none_or(|c| c.trim().is_empty())
                 && plugin
@@ -517,10 +520,7 @@ impl AppConfig {
                 if key.is_empty() {
                     continue;
                 }
-                let in_cfg = plugin
-                    .env
-                    .get(key)
-                    .is_some_and(|v| !v.trim().is_empty());
+                let in_cfg = plugin.env.get(key).is_some_and(|v| !v.trim().is_empty());
                 let in_host = std::env::var(key).is_ok_and(|v| !v.trim().is_empty());
                 if !in_cfg && !in_host {
                     bail!(
@@ -669,7 +669,10 @@ impl AppConfig {
     pub fn tier2_experimental_finding(&self) -> Option<String> {
         let mut features = Vec::new();
         let backend = self.runner.backend.to_ascii_lowercase();
-        if matches!(backend.as_str(), "docker_slots" | "remote_slots" | "external_ci") {
+        if matches!(
+            backend.as_str(),
+            "docker_slots" | "remote_slots" | "external_ci"
+        ) {
             features.push(format!("backend = {:?}", self.runner.backend));
         }
         let forge = self.repo.forge.to_ascii_lowercase();
@@ -678,7 +681,10 @@ impl AppConfig {
                 features.push(format!("`[open_prs]` with forge = {:?}", self.repo.forge));
             }
             if !self.queue.conflict_resolvers.is_empty() {
-                features.push(format!("auto conflict resolvers with forge = {:?}", self.repo.forge));
+                features.push(format!(
+                    "auto conflict resolvers with forge = {:?}",
+                    self.repo.forge
+                ));
             }
         }
         (!features.is_empty()).then(|| {
@@ -838,7 +844,13 @@ env = { HOOK_SECRET = "test-secret" }
         assert_eq!(cfg.plugins.len(), 3);
         assert_eq!(cfg.plugins[0].name, "claude-fixer");
         assert_eq!(cfg.plugins[1].name, "orca-plugin");
-        assert_eq!(cfg.plugins[2].headers.get("Authorization").map(String::as_str), Some("Bearer ${HOOK_SECRET}"));
+        assert_eq!(
+            cfg.plugins[2]
+                .headers
+                .get("Authorization")
+                .map(String::as_str),
+            Some("Bearer ${HOOK_SECRET}")
+        );
         assert!(cfg.plugins[2].body_template.is_some());
 
         // Missing `required_env` MUST fail fast at `AppConfig::from_file` (`locktender check-config`)!
@@ -917,14 +929,30 @@ timeout_mins = 30
 
         let with_open_prs = format!("{base}\n[open_prs]\nenabled = true\n");
         let cfg = load("err.toml", &with_open_prs).unwrap();
-        assert!(matches!(cfg.regenerate_isolation_finding(), Some(ConfigFinding::Error(_))));
+        assert!(matches!(
+            cfg.regenerate_isolation_finding(),
+            Some(ConfigFinding::Error(_))
+        ));
 
         let no_regen = base.replace("strategy = \"regenerate\"", "strategy = \"ours\"");
-        assert_eq!(load("ours.toml", &no_regen).unwrap().regenerate_isolation_finding(), None);
+        assert_eq!(
+            load("ours.toml", &no_regen)
+                .unwrap()
+                .regenerate_isolation_finding(),
+            None
+        );
 
         // Supported profile (local_slots + forge git + host regenerate) is not experimental.
-        assert!(!base.contains("forge = \"github\""), "fixture must stay on the git forge");
-        assert_eq!(load("tier1.toml", base).unwrap().tier2_experimental_finding(), None);
+        assert!(
+            !base.contains("forge = \"github\""),
+            "fixture must stay on the git forge"
+        );
+        assert_eq!(
+            load("tier1.toml", base)
+                .unwrap()
+                .tier2_experimental_finding(),
+            None
+        );
         let docker = format!(
             "{}\n[runner.docker]\nimage = \"ci:1\"\n",
             base.replace("backend = \"local_slots\"", "backend = \"docker_slots\"")
@@ -933,7 +961,10 @@ timeout_mins = 30
             .unwrap()
             .tier2_experimental_finding()
             .expect("docker_slots warns");
-        assert!(msg.starts_with("experimental (Tier 2): backend = \"docker_slots\""), "{msg}");
+        assert!(
+            msg.starts_with("experimental (Tier 2): backend = \"docker_slots\""),
+            "{msg}"
+        );
     }
 
     fn strip_cfg_test_and_comments(raw: &str) -> String {
@@ -977,7 +1008,14 @@ timeout_mins = 30
             "locktender-tui",
         ];
         let forbidden_deps = [
-            "reqwest", "rustls", "rusqlite", "tokio", "clap", "locktender-forge", "locktender-runner", "locktender-cli",
+            "reqwest",
+            "rustls",
+            "rusqlite",
+            "tokio",
+            "clap",
+            "locktender-forge",
+            "locktender-runner",
+            "locktender-cli",
         ];
         let forbidden_core_vendors = [
             "orca",
@@ -1010,8 +1048,8 @@ timeout_mins = 30
             for file in rs_files {
                 let raw = std::fs::read_to_string(&file).expect("read .rs");
                 // Allow serde backward-compat alias attribute while scanning all runtime code:
-                let cleaned = strip_cfg_test_and_comments(&raw)
-                    .replace("alias = \"orca_notified_at\"", "");
+                let cleaned =
+                    strip_cfg_test_and_comments(&raw).replace("alias = \"orca_notified_at\"", "");
                 let lower = cleaned.to_ascii_lowercase();
                 for vendor in forbidden_core_vendors {
                     assert!(
@@ -1055,7 +1093,7 @@ timeout_mins = 30
                         file.display()
                     );
                 }
-        // 3. Crate self-containment: no crate may escape its own `CARGO_MANIFEST_DIR` via `../../..` in `include_str!` / `include_bytes!`.
+                // 3. Crate self-containment: no crate may escape its own `CARGO_MANIFEST_DIR` via `../../..` in `include_str!` / `include_bytes!`.
                 assert!(
                     !cleaned.contains("include_str!(\"../../")
                         && !cleaned.contains("include_bytes!(\"../../"),
@@ -1075,7 +1113,10 @@ timeout_mins = 30
             .unwrap()
             .to_path_buf();
         let plugins_dir = workspace_root.join("plugins");
-        assert!(plugins_dir.is_dir(), "expected plugins/ directory at repo root");
+        assert!(
+            plugins_dir.is_dir(),
+            "expected plugins/ directory at repo root"
+        );
 
         let mut plugin_dirs = 0usize;
         for entry in std::fs::read_dir(&plugins_dir).expect("read plugins/") {
@@ -1087,7 +1128,8 @@ timeout_mins = 30
             }
             if path.is_file() {
                 assert_eq!(
-                    name, "README.md",
+                    name,
+                    "README.md",
                     "loose file `{}` in plugins/ root violates per-plugin directory rule: place each plugin in `plugins/<name>/` with its own `README.md`",
                     path.display()
                 );

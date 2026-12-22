@@ -34,8 +34,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::{
-    BatchId, CandidatePr, CommitSha, Effect, Event, MainDriftInput, MainUpdatePolicy, Priority,
-    PrNumber, QueueConfig, QueueState, RemoteRejectKind, RunProfile, SlotId,
+    BatchId, CandidatePr, CommitSha, Effect, Event, MainDriftInput, MainUpdatePolicy, PrNumber,
+    Priority, QueueConfig, QueueState, RemoteRejectKind, RunProfile, SlotId,
     classify_remote_rejection, step,
 };
 
@@ -178,7 +178,10 @@ fn may_stay_open(
 ) -> bool {
     if stuck_prs.contains(&pr) {
         return state.is_parked(pr, now)
-            || state.infra_outage.as_ref().is_some_and(|o| o.prs.contains(&pr));
+            || state
+                .infra_outage
+                .as_ref()
+                .is_some_and(|o| o.prs.contains(&pr));
     }
     secret_prs.contains(&pr)
         && state.candidates.contains_key(&pr)
@@ -284,7 +287,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                 let start = end + 200 + burst_rng.range(700) as u64;
                 (start, start + 300 + burst_rng.range(900) as u64)
             });
-        let in_outage = move |now: u64| in_window(outage_window, now) || in_window(second_outage, now);
+        let in_outage =
+            move |now: u64| in_window(outage_window, now) || in_window(second_outage, now);
         let outage_end = outage_window
             .into_iter()
             .chain(second_outage)
@@ -294,7 +298,12 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
         // ends, so its PRs are neither parked nor schedulable during the outage.
         let freeze_window = outage_window
             .filter(|_| burst_rng.chance(1, 2))
-            .map(|(start, _)| (start, outage_end.unwrap_or(start) + 600 + burst_rng.range(1800) as u64));
+            .map(|(start, _)| {
+                (
+                    start,
+                    outage_end.unwrap_or(start) + 600 + burst_rng.range(1800) as u64,
+                )
+            });
         // Permanent repo-wide Policy refusal of every push (`P0` included) while open.
         let policy_window = with_bursts.then(|| {
             let start = 500 + burst_rng.range(900) as u64;
@@ -491,10 +500,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                         // Deterministic per-PR assembly failures, or chaos transient assembly failure.
                         let has_broken = candidates.iter().any(|c| broken_prs.contains(&c.number));
                         let has_stuck = candidates.iter().any(|c| stuck_prs.contains(&c.number));
-                        let chaos_fail = !has_broken
-                            && !has_stuck
-                            && chaos_budget > 0
-                            && rng.chance(1, 16);
+                        let chaos_fail =
+                            !has_broken && !has_stuck && chaos_budget > 0 && rng.chance(1, 16);
                         if chaos_fail {
                             chaos_budget -= 1;
                         }
@@ -697,11 +704,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                         // Chaos fault injection: transient network/push error!
                         if chaos_budget > 0 && rng.chance(1, 16) {
                             chaos_budget -= 1;
-                            let follow = step(
-                                &mut state,
-                                Event::BatchLandErrored { now, batch_id },
-                                &cfg,
-                            );
+                            let follow =
+                                step(&mut state, Event::BatchLandErrored { now, batch_id }, &cfg);
                             effects.extend(follow);
                             continue;
                         }
@@ -722,7 +726,10 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                                 && !in_window(refusal_window, now)
                                 && state.landing_batches.contains_key(&batch_id)
                                 && let [pr] = merged_prs.as_slice()
-                                && state.candidates.get(pr).is_some_and(|c| c.priority.is_emergency())
+                                && state
+                                    .candidates
+                                    .get(pr)
+                                    .is_some_and(|c| c.priority.is_emergency())
                             {
                                 *p0_policy_refusals.entry(*pr).or_insert(0) += 1;
                             }
@@ -746,7 +753,9 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                         } else if expected_base == main_sha {
                             let landed_tree = commits
                                 .get(&new_tip)
-                                .unwrap_or_else(|| panic!("seed {seed}: unknown new_tip {new_tip:?}"))
+                                .unwrap_or_else(|| {
+                                    panic!("seed {seed}: unknown new_tip {new_tip:?}")
+                                })
                                 .clone();
 
                             // GOLDEN SAFETY INVARIANT #1: exact code & docs tree on `main` MUST have passed CI!
@@ -818,11 +827,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                     } => {
                         if chaos_budget > 0 && rng.chance(1, 16) {
                             chaos_budget -= 1;
-                            let follow = step(
-                                &mut state,
-                                Event::BatchLandErrored { now, batch_id },
-                                &cfg,
-                            );
+                            let follow =
+                                step(&mut state, Event::BatchLandErrored { now, batch_id }, &cfg);
                             effects.extend(follow);
                             continue;
                         }
@@ -845,7 +851,10 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                                 && !in_window(refusal_window, now)
                                 && state.landing_batches.contains_key(&batch_id)
                                 && let [pr] = merged_prs.as_slice()
-                                && state.candidates.get(pr).is_some_and(|c| c.priority.is_emergency())
+                                && state
+                                    .candidates
+                                    .get(pr)
+                                    .is_some_and(|c| c.priority.is_emergency())
                             {
                                 *p0_policy_refusals.entry(*pr).or_insert(0) += 1;
                             }
@@ -888,7 +897,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                             );
                             effects.extend(follow);
                         } else if new_base == main_sha {
-                            let base_tree = commits.get(&new_base).expect("new_base exists").clone();
+                            let base_tree =
+                                commits.get(&new_base).expect("new_base exists").clone();
                             let restitched_tree = base_tree.apply_candidates(&candidates);
 
                             // GOLDEN SAFETY INVARIANT #2: RestitchAndLand may ONLY land a verified code & docs tree!
@@ -950,7 +960,11 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                             effects.extend(follow);
                         }
                     }
-                    Effect::RejectPr { pr, head_sha, reason } => {
+                    Effect::RejectPr {
+                        pr,
+                        head_sha,
+                        reason,
+                    } => {
                         assert!(
                             !landed_prs.contains_key(&pr),
                             "seed {seed}: PR #{pr} rejected ({reason:?}) AFTER landing!"
@@ -978,12 +992,23 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                         // Chaos fault injection: forge `reject_pr` HTTP 502 -> PR stays open, retried later.
                         if chaos_budget > 0 && rng.chance(1, 4) {
                             chaos_budget -= 1;
-                            let follow =
-                                step(&mut state, Event::PrRejectionFailed { pr, head_sha, reason }, &cfg);
+                            let follow = step(
+                                &mut state,
+                                Event::PrRejectionFailed {
+                                    pr,
+                                    head_sha,
+                                    reason,
+                                },
+                                &cfg,
+                            );
                             effects.extend(follow);
                         } else {
                             open_pool.remove(&pr);
-                            let follow = step(&mut state, Event::PrRejectionConfirmed { pr, head_sha }, &cfg);
+                            let follow = step(
+                                &mut state,
+                                Event::PrRejectionConfirmed { pr, head_sha },
+                                &cfg,
+                            );
                             effects.extend(follow);
                         }
                     }
@@ -1056,7 +1081,10 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                     continue;
                 }
                 let target_pr = keys[rng.range(keys.len())];
-                if !never_land.contains(&target_pr) && !secret_prs.contains(&target_pr) && rng.chance(1, 5) {
+                if !never_land.contains(&target_pr)
+                    && !secret_prs.contains(&target_pr)
+                    && rng.chance(1, 5)
+                {
                     // The author closes a clean PR (possibly while its batch is landing or a
                     // speculative child is stacked on it).
                     open_pool.remove(&target_pr);
@@ -1183,7 +1211,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                 // Known `main-flake` failure: never bisects or rejects; branches stay queued.
                 // In outage seeds one run finishing during the first outage reports a `main-flake`
                 // with a cooldown, so held `Full` lanes overlap the outage bench.
-                let injected_flake = !has_poison && inject_outage_flake && in_window(outage_window, now);
+                let injected_flake =
+                    !has_poison && inject_outage_flake && in_window(outage_window, now);
                 if injected_flake {
                     inject_outage_flake = false;
                 }
@@ -1318,7 +1347,8 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                     .bisect_queue
                     .iter()
                     .flatten()
-                    .all(|p| stuck_prs.contains(p) && may_stay_open(&state, now, *p, &stuck_prs, &secret_prs))
+                    .all(|p| stuck_prs.contains(p)
+                        && may_stay_open(&state, now, *p, &stuck_prs, &secret_prs))
                 && state.landing_batches.is_empty()
                 && state.policy_held_lands.is_empty(),
             "seed {seed}: queue did not quiesce cleanly: active={:?} asm={:?} bisect={:?} landing={:?} held={:?}",
@@ -1330,7 +1360,11 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
         );
         let secret_waiting = secret_prs.difference(&rejected_prs).count();
         assert_eq!(
-            landed_prs.len() + rejected_prs.len() + stuck_prs.len() + secret_waiting + closed_prs.len(),
+            landed_prs.len()
+                + rejected_prs.len()
+                + stuck_prs.len()
+                + secret_waiting
+                + closed_prs.len(),
             total_prs,
             "seed {seed}: every PR must land, be rejected, be parked-stuck, await refusal evidence, or be closed (landed={}, rejected={}, stuck={}, secret_waiting={secret_waiting}, closed={closed_prs:?}, total={})",
             landed_prs.len(),
@@ -1402,11 +1436,9 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                     landed_sha, expected_sha,
                     "seed {seed}: clean PR #{pr_num} landed stale SHA {landed_sha:?} instead of {expected_sha:?}"
                 );
-                let in_code =
-                    final_main_tree.code_entries.get(&format!("pr:{pr_num}")) == Some(&expected_sha.0);
-                let in_docs = final_main_tree
-                    .docs_entries
-                    .get(&format!("docs:{pr_num}"))
+                let in_code = final_main_tree.code_entries.get(&format!("pr:{pr_num}"))
+                    == Some(&expected_sha.0);
+                let in_docs = final_main_tree.docs_entries.get(&format!("docs:{pr_num}"))
                     == Some(&expected_sha.0);
                 assert!(
                     in_code || in_docs,

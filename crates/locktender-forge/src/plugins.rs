@@ -557,10 +557,8 @@ fn expand_env_placeholders_inner(
             return out;
         };
         let key = after[..end].trim();
-        let valid_key = !key.is_empty()
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let valid_key =
+            !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         if valid_key {
             if let Some(val) = plugin_env
                 .get(key)
@@ -628,9 +626,7 @@ fn render_webhook_body(
             "subject" => json_escape_inner(&envelope.subject),
             "markdown_body" => json_escape_inner(&envelope.markdown_body),
             "timestamp" => envelope.timestamp.to_string(),
-            "payload" => {
-                serde_json::to_string(&envelope.payload).unwrap_or_else(|_| "{}".into())
-            }
+            "payload" => serde_json::to_string(&envelope.payload).unwrap_or_else(|_| "{}".into()),
             _ => {
                 // Unknown placeholder: keep the literal `{{` and continue scanning after it.
                 out.push_str("{{");
@@ -792,10 +788,7 @@ impl PluginHost {
     }
 
     /// Evaluates all synchronous `mode = "policy_gate"` plugins subscribed to `event_name` (e.g. `pre_land`).
-    pub async fn evaluate_policy_gate(
-        &self,
-        envelope: &PluginEventEnvelope,
-    ) -> PolicyGateVerdict {
+    pub async fn evaluate_policy_gate(&self, envelope: &PluginEventEnvelope) -> PolicyGateVerdict {
         let gates: Vec<&PluginSpec> = self
             .specs
             .iter()
@@ -820,8 +813,7 @@ impl PluginHost {
                         }
                         Err(parse_err) => {
                             let detail = if trimmed.is_empty() {
-                                "empty stdout (expected JSON `{\"allow\":true|false}`)"
-                                    .to_owned()
+                                "empty stdout (expected JSON `{\"allow\":true|false}`)".to_owned()
                             } else {
                                 format!("invalid JSON stdout: {parse_err}")
                             };
@@ -970,7 +962,10 @@ impl PluginHost {
                     let _ = stdin.write_all(json_bytes).await;
                     let _ = stdin.shutdown().await;
                 };
-                if tokio::time::timeout_at(io_deadline, write_fut).await.is_err() {
+                if tokio::time::timeout_at(io_deadline, write_fut)
+                    .await
+                    .is_err()
+                {
                     kill_plugin_process_group(pgid).await;
                     return Err(AdapterError::Forge(format!(
                         "plugin `{}` timed out writing stdin after {:?}",
@@ -1005,11 +1000,17 @@ impl PluginHost {
 
         if let Some(ref raw_url) = spec.webhook_url {
             let Some(ref client) = self.http else {
-                return Err(AdapterError::Forge("webhook HTTP client unavailable".into()));
+                return Err(AdapterError::Forge(
+                    "webhook HTTP client unavailable".into(),
+                ));
             };
             let url = expand_env_placeholders(raw_url, &spec.env);
-            let body =
-                render_webhook_body(spec.body_template.as_deref(), &spec.env, envelope, json_bytes);
+            let body = render_webhook_body(
+                spec.body_template.as_deref(),
+                &spec.env,
+                envelope,
+                json_bytes,
+            );
             let mut req = client
                 .post(&url)
                 .timeout(timeout)
@@ -1056,8 +1057,8 @@ async fn kill_plugin_process_group(pgid: Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::collections::BTreeSet;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use tempfile::TempDir;
 
@@ -1163,7 +1164,10 @@ mod tests {
         let orca_plugin_script = repo_root.join("plugins/orca/index.ts");
 
         let mut env = BTreeMap::new();
-        env.insert("LOCKTENDER_ORCA_BIN".into(), fake_orca.to_string_lossy().into_owned());
+        env.insert(
+            "LOCKTENDER_ORCA_BIN".into(),
+            fake_orca.to_string_lossy().into_owned(),
+        );
         env.insert("LOCKTENDER_ORCA_FROM".into(), "term_pf_plugin".into());
         env.insert("LOCKTENDER_ORCA_TO".into(), "run:run_target_42".into());
 
@@ -1245,7 +1249,10 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert(
             "LOCKTENDER_AGENT_CONFLICT_CMD".into(),
-            format!("printf 'AGENT:%s:%s\\n' \"$LOCKTENDER_AUTHOR\" \"$LOCKTENDER_BRANCH\" >> \"{}\"", agent_out.display()),
+            format!(
+                "printf 'AGENT:%s:%s\\n' \"$LOCKTENDER_AUTHOR\" \"$LOCKTENDER_BRANCH\" >> \"{}\"",
+                agent_out.display()
+            ),
         );
         env.insert(
             "LOCKTENDER_HUMAN_NOTIFY_CMD".into(),
@@ -1284,7 +1291,8 @@ mod tests {
             }),
         };
         assert_eq!(
-            host.emit_event_with_aliases(&agent_conflict, &["pr.rejected"]).await,
+            host.emit_event_with_aliases(&agent_conflict, &["pr.rejected"])
+                .await,
             1
         );
         assert!(agent_out.exists());
@@ -1306,7 +1314,8 @@ mod tests {
             ..agent_conflict
         };
         assert_eq!(
-            host.emit_event_with_aliases(&human_conflict, &["pr.rejected"]).await,
+            host.emit_event_with_aliases(&human_conflict, &["pr.rejected"])
+                .await,
             1
         );
         let human_msg = std::fs::read_to_string(&human_out).unwrap();
@@ -1471,12 +1480,16 @@ mod tests {
         let mut envelope = sample_event_envelope("pr.conflict", "corp/app", "main", 1_765_960_000);
         envelope.subject = "evil {{payload}} {{markdown_body}} ${GITHUB_TOKEN}".into();
         envelope.markdown_body = "body {{subject}}".into();
-        let tpl = r#"{"title":"{{subject}}","md":"{{markdown_body}}","p":{{payload}},"x":"{{unknown}}"}"#;
+        let tpl =
+            r#"{"title":"{{subject}}","md":"{{markdown_body}}","p":{{payload}},"x":"{{unknown}}"}"#;
         let body = render_webhook_body(Some(tpl), &env, &envelope, b"{}");
         let body_str = String::from_utf8(body).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&body_str)
             .unwrap_or_else(|e| panic!("invalid JSON `{body_str}`: {e}"));
-        assert_eq!(parsed["title"], "evil {{payload}} {{markdown_body}} ${GITHUB_TOKEN}");
+        assert_eq!(
+            parsed["title"],
+            "evil {{payload}} {{markdown_body}} ${GITHUB_TOKEN}"
+        );
         assert_eq!(parsed["md"], "body {{subject}}");
         assert_eq!(parsed["x"], "{{unknown}}");
         assert_eq!(parsed["p"], envelope.payload);

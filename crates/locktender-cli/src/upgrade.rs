@@ -193,7 +193,11 @@ pub async fn gate_binary(exe: &Path, config: &Path) -> Result<(), String> {
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let msg = if stderr.trim().is_empty() { stdout } else { stderr };
+            let msg = if stderr.trim().is_empty() {
+                stdout
+            } else {
+                stderr
+            };
             Err(format!("{}: {}", out.status, msg.trim()))
         }
     }
@@ -202,10 +206,13 @@ pub async fn gate_binary(exe: &Path, config: &Path) -> Result<(), String> {
 /// Build identity printed by `--version` and at daemon start: crate version plus the commit
 /// passed at build time via `LOCKTENDER_BUILD_COMMIT` (deploy builds run without `.git`).
 pub fn build_version() -> &'static str {
-    static VERSION: LazyLock<String> = LazyLock::new(|| match option_env!("LOCKTENDER_BUILD_COMMIT") {
-        Some(commit) if !commit.is_empty() => format!("{} ({commit})", env!("CARGO_PKG_VERSION")),
-        _ => env!("CARGO_PKG_VERSION").to_owned(),
-    });
+    static VERSION: LazyLock<String> =
+        LazyLock::new(|| match option_env!("LOCKTENDER_BUILD_COMMIT") {
+            Some(commit) if !commit.is_empty() => {
+                format!("{} ({commit})", env!("CARGO_PKG_VERSION"))
+            }
+            _ => env!("CARGO_PKG_VERSION").to_owned(),
+        });
     VERSION.as_str()
 }
 
@@ -223,7 +230,10 @@ mod tests {
     }
 
     fn watcher() -> (UpgradeWatcher, Instant) {
-        (UpgradeWatcher::new(PathBuf::from("/bin/pf"), Some(fp(1))), Instant::now())
+        (
+            UpgradeWatcher::new(PathBuf::from("/bin/pf"), Some(fp(1))),
+            Instant::now(),
+        )
     }
 
     #[test]
@@ -232,14 +242,23 @@ mod tests {
         assert_eq!(w.poll(Some(fp(1)), false, t0), UpgradeStep::None);
         assert_eq!(w.poll(Some(fp(2)), false, t0), UpgradeStep::None);
         // Rewritten again before it settled: the stability clock restarts.
-        assert_eq!(w.poll(Some(fp(3)), false, t0 + Duration::from_secs(4)), UpgradeStep::None);
-        assert_eq!(w.poll(Some(fp(3)), false, t0 + Duration::from_secs(8)), UpgradeStep::None);
+        assert_eq!(
+            w.poll(Some(fp(3)), false, t0 + Duration::from_secs(4)),
+            UpgradeStep::None
+        );
+        assert_eq!(
+            w.poll(Some(fp(3)), false, t0 + Duration::from_secs(8)),
+            UpgradeStep::None
+        );
         assert_eq!(
             w.poll(Some(fp(3)), false, t0 + Duration::from_secs(9)),
             UpgradeStep::Gate(fp(3))
         );
         // Gate in flight: never requested twice.
-        assert_eq!(w.poll(Some(fp(3)), false, t0 + Duration::from_secs(10)), UpgradeStep::None);
+        assert_eq!(
+            w.poll(Some(fp(3)), false, t0 + Duration::from_secs(10)),
+            UpgradeStep::None
+        );
     }
 
     #[test]
@@ -250,7 +269,10 @@ mod tests {
         assert_eq!(w.poll(Some(fp(2)), false, t1), UpgradeStep::Gate(fp(2)));
         assert_eq!(w.gate_result(fp(2), true, t1), UpgradeStep::StartDrain);
         assert!(w.is_draining());
-        assert_eq!(w.poll(Some(fp(2)), false, t1 + Duration::from_secs(600)), UpgradeStep::None);
+        assert_eq!(
+            w.poll(Some(fp(2)), false, t1 + Duration::from_secs(600)),
+            UpgradeStep::None
+        );
         assert_eq!(
             w.poll(Some(fp(2)), true, t1 + Duration::from_secs(601)),
             UpgradeStep::Exit { forced: false }
@@ -277,11 +299,17 @@ mod tests {
         assert_eq!(w.poll(Some(fp(2)), true, t1), UpgradeStep::Gate(fp(2)));
         assert_eq!(w.gate_result(fp(2), false, t1), UpgradeStep::None);
         assert!(!w.is_draining());
-        assert_eq!(w.poll(Some(fp(2)), true, t1 + Duration::from_secs(60)), UpgradeStep::None);
+        assert_eq!(
+            w.poll(Some(fp(2)), true, t1 + Duration::from_secs(60)),
+            UpgradeStep::None
+        );
         // A fixed binary is installed: it is gated afresh.
         let t2 = t1 + Duration::from_secs(61);
         w.poll(Some(fp(4)), true, t2);
-        assert_eq!(w.poll(Some(fp(4)), true, t2 + STABLE_FOR), UpgradeStep::Gate(fp(4)));
+        assert_eq!(
+            w.poll(Some(fp(4)), true, t2 + STABLE_FOR),
+            UpgradeStep::Gate(fp(4))
+        );
     }
 
     #[test]
@@ -294,10 +322,19 @@ mod tests {
         assert_eq!(w.poll(Some(fp(3)), true, t1), UpgradeStep::StopDrain);
         assert!(!w.is_draining());
         // Idle, but the newer binary is not validated yet: no exit.
-        assert_eq!(w.poll(Some(fp(3)), true, t1 + Duration::from_secs(1)), UpgradeStep::None);
-        assert_eq!(w.poll(Some(fp(3)), true, t1 + STABLE_FOR), UpgradeStep::Gate(fp(3)));
+        assert_eq!(
+            w.poll(Some(fp(3)), true, t1 + Duration::from_secs(1)),
+            UpgradeStep::None
+        );
+        assert_eq!(
+            w.poll(Some(fp(3)), true, t1 + STABLE_FOR),
+            UpgradeStep::Gate(fp(3))
+        );
         // A gate verdict for a stale fingerprint is ignored.
-        assert_eq!(w.gate_result(fp(2), true, t1 + STABLE_FOR), UpgradeStep::None);
+        assert_eq!(
+            w.gate_result(fp(2), true, t1 + STABLE_FOR),
+            UpgradeStep::None
+        );
         assert!(!w.is_draining());
     }
 
@@ -307,7 +344,13 @@ mod tests {
         w.poll(Some(fp(2)), false, t0);
         w.poll(Some(fp(2)), false, t0 + STABLE_FOR);
         w.gate_result(fp(2), true, t0 + STABLE_FOR);
-        assert_eq!(w.poll(Some(fp(1)), true, t0 + Duration::from_secs(20)), UpgradeStep::StopDrain);
-        assert_eq!(w.poll(None, true, t0 + Duration::from_secs(21)), UpgradeStep::None);
+        assert_eq!(
+            w.poll(Some(fp(1)), true, t0 + Duration::from_secs(20)),
+            UpgradeStep::StopDrain
+        );
+        assert_eq!(
+            w.poll(None, true, t0 + Duration::from_secs(21)),
+            UpgradeStep::None
+        );
     }
 }

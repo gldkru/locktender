@@ -146,11 +146,7 @@ pub fn parse_macos_vm_stat_avail_mb(text: &str, total_mb: u64) -> Option<u64> {
         if matches!(
             label.trim(),
             "Pages free" | "Pages inactive" | "Pages speculative" | "Pages purgeable"
-        ) && let Some(pages) = raw_val
-            .trim()
-            .trim_end_matches('.')
-            .parse::<u64>()
-            .ok()
+        ) && let Some(pages) = raw_val.trim().trim_end_matches('.').parse::<u64>().ok()
         {
             reclaimable_pages = reclaimable_pages.saturating_add(pages);
             saw_any = true;
@@ -253,7 +249,10 @@ pub fn sample_host_snapshot(disk_path: &Path) -> HostSnapshot {
 /// Like [`sample_host_snapshot`], but when `slots_run_in_daemon_cgroup` (local backend without
 /// `enforce_cgroup`, so slot processes inherit the daemon's cgroup) the daemon's own cgroup v2
 /// `cpu.pressure` becomes the sole CPU signal.
-pub fn sample_admission_host_snapshot(disk_path: &Path, slots_run_in_daemon_cgroup: bool) -> HostSnapshot {
+pub fn sample_admission_host_snapshot(
+    disk_path: &Path,
+    slots_run_in_daemon_cgroup: bool,
+) -> HostSnapshot {
     let total_cores = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
         .unwrap_or(4)

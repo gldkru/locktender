@@ -46,7 +46,10 @@ impl RetentionJob {
         let mut report = self.prune_logs(now)?;
         if self.storage.telemetry_retention_days > 0 {
             let now_secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let keep = self.storage.telemetry_retention_days.saturating_mul(DAY_SECS);
+            let keep = self
+                .storage
+                .telemetry_retention_days
+                .saturating_mul(DAY_SECS);
             report.rows = SqliteStore::open(&self.root_dir.join("state.db"))?.prune_telemetry(
                 now_secs.saturating_sub(keep),
                 now_secs.saturating_sub(keep.max(self.flaky_window_secs)),
@@ -201,7 +204,10 @@ mod tests {
             s.telemetry_retention_days = 0;
         });
         put(tmp.path(), "batch-1-slot-0-try-0.log", 10, 24 * 365);
-        assert_eq!(job.run(SystemTime::now()).unwrap(), RetentionReport::default());
+        assert_eq!(
+            job.run(SystemTime::now()).unwrap(),
+            RetentionReport::default()
+        );
         assert_eq!(names(tmp.path()).len(), 1);
     }
 }
