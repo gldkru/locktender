@@ -207,6 +207,9 @@ pub struct FakeForgeState {
     pub rejections: Vec<(PrNumber, RejectionReason)>,
     pub statuses: Vec<(CommitSha, String, GateStatus)>,
     pub conflict_notes: Vec<(PrNumber, String)>,
+    pub finalized: Vec<PrNumber>,
+    /// Number of upcoming `finalize_linear_landed_prs` calls that fail.
+    pub failing_finalizations: usize,
 }
 
 impl FakeForge {
@@ -215,12 +218,17 @@ impl FakeForge {
             inner: Arc::new(Mutex::new(FakeForgeState {
                 main_sha: Some(main_sha),
                 candidates,
-                open_watch_prs: Vec::new(),
-                rejections: Vec::new(),
-                statuses: Vec::new(),
-                conflict_notes: Vec::new(),
+                ..FakeForgeState::default()
             })),
         }
+    }
+
+    pub fn fail_next_finalizations(&self, count: usize) {
+        self.inner.lock().expect("fake forge lock").failing_finalizations = count;
+    }
+
+    pub fn finalized(&self) -> Vec<PrNumber> {
+        self.inner.lock().expect("fake forge lock").finalized.clone()
     }
 
     pub fn set_open_watch_prs(&self, prs: Vec<OpenPrBranch>) {
@@ -297,6 +305,22 @@ impl Forge for FakeForge {
         let mut guard = self.inner.lock().expect("fake forge lock");
         guard.candidates.retain(|c| c.number != pr);
         guard.rejections.push((pr, reason.clone()));
+        Ok(())
+    }
+
+    async fn finalize_linear_landed_prs(
+        &self,
+        prs: &[PrNumber],
+        _landed_tip: &CommitSha,
+        _strategy: MergeStrategy,
+    ) -> Result<(), AdapterError> {
+        let mut guard = self.inner.lock().expect("fake forge lock");
+        if guard.failing_finalizations > 0 {
+            guard.failing_finalizations -= 1;
+            return Err(AdapterError::Forge("502 Bad Gateway".into()));
+        }
+        guard.candidates.retain(|c| !prs.contains(&c.number));
+        guard.finalized.extend_from_slice(prs);
         Ok(())
     }
 

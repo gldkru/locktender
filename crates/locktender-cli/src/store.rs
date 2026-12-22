@@ -92,6 +92,12 @@ impl SqliteStore {
                  details TEXT NOT NULL
              );
 
+             CREATE TABLE IF NOT EXISTS audit_rollup (
+                 kind TEXT PRIMARY KEY,
+                 events INTEGER NOT NULL,
+                 total INTEGER NOT NULL
+             );
+
              CREATE TABLE IF NOT EXISTS branch_tickets (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  branch TEXT NOT NULL UNIQUE,
@@ -325,9 +331,77 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Deletes audit and resource rows older than `cutoff` and flaky events older than
+    /// `flaky_cutoff`, returning how many. Lifetime counters survive in `audit_rollup`, and the
+    /// newest samples of every calibration bucket are kept however old they are.
+    pub fn prune_telemetry(
+        &self,
+        cutoff: UnixSecs,
+        flaky_cutoff: UnixSecs,
+    ) -> anyhow::Result<usize> {
+        // Short transactions: the daemon writes to the same database meanwhile.
+        const CHUNK: i64 = 5_000;
+        let mut deleted = 0;
+        loop {
+            let tx = self.conn.unchecked_transaction()?;
+            let last_id: Option<i64> = tx.query_row(
+                "SELECT MAX(id) FROM (SELECT id FROM audit_log WHERE ts < ?1 ORDER BY id LIMIT ?2)",
+                params![cutoff as i64, CHUNK],
+                |row| row.get(0),
+            )?;
+            let Some(last_id) = last_id else { break };
+            tx.execute(
+                "INSERT INTO audit_rollup (kind, events, total)
+                 SELECT kind, COUNT(*), COALESCE(SUM(count_val), 0) FROM audit_log
+                 WHERE ts < ?1 AND id <= ?2 GROUP BY kind
+                 ON CONFLICT(kind) DO UPDATE SET
+                     events = events + excluded.events, total = total + excluded.total",
+                params![cutoff as i64, last_id],
+            )?;
+            deleted += tx.execute(
+                "DELETE FROM audit_log WHERE ts < ?1 AND id <= ?2",
+                params![cutoff as i64, last_id],
+            )?;
+            tx.commit()?;
+        }
+        for (sql, cutoff) in [
+            (
+                "DELETE FROM resource_samples WHERE id IN (
+                     SELECT id FROM (
+                         SELECT id, ts, ROW_NUMBER() OVER (
+                             PARTITION BY scope, profile, warmth, passed ORDER BY id DESC
+                         ) AS newest
+                         FROM resource_samples
+                     ) WHERE newest > 50 AND ts < ?1 LIMIT ?2
+                 )",
+                cutoff,
+            ),
+            (
+                "DELETE FROM flaky_events WHERE id IN (
+                     SELECT id FROM flaky_events WHERE ts < ?1 LIMIT ?2
+                 )",
+                flaky_cutoff,
+            ),
+        ] {
+            loop {
+                let n = self.conn.execute(sql, params![cutoff as i64, CHUNK])?;
+                deleted += n;
+                if n < CHUNK as usize {
+                    break;
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     pub fn read_counters(&self) -> anyhow::Result<AuditCounters> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT kind, COUNT(*), COALESCE(SUM(count_val), 0) FROM audit_log GROUP BY kind",
+            "SELECT kind, SUM(events), SUM(total) FROM (
+                 SELECT kind, COUNT(*) AS events, COALESCE(SUM(count_val), 0) AS total
+                 FROM audit_log GROUP BY kind
+                 UNION ALL
+                 SELECT kind, events, total FROM audit_rollup
+             ) GROUP BY kind",
         )?;
         let rows = stmt.query_map([], |row| {
             let kind: String = row.get(0)?;
@@ -1546,6 +1620,47 @@ fn ensure_table_column(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn pruning_keeps_lifetime_counters_and_calibration_samples() {
+        let tmp = TempDir::new().unwrap();
+        let store = SqliteStore::open(&tmp.path().join("state.db")).unwrap();
+        for ts in [10, 20, 1_000] {
+            store.record_audit(ts, "batch_landed", Some(ts), 3, "").unwrap();
+        }
+        for ts in 1..=60 {
+            store
+                .record_resource_sample(&ResourceSampleInput {
+                    ts,
+                    batch_id: ts,
+                    slot_id: 0,
+                    profile: RunProfile::Full,
+                    warmth: SlotWarmth::Warm,
+                    scope: None,
+                    passed: true,
+                    duration_secs: 100 + ts,
+                    peak_pgid_rss_mb: 1,
+                    effective_peak_ram_mb: 1,
+                    peak_load1: 1.0,
+                    peak_cpu_psi_pct: 1.0,
+                    allocated_cores: 1,
+                })
+                .unwrap();
+        }
+        let counters = || {
+            let c = store.read_counters().unwrap();
+            (c.batches_landed, c.prs_landed)
+        };
+        assert_eq!(counters(), (3, 9));
+        let calibrations = store.load_resource_calibrations().unwrap();
+
+        assert_eq!(store.prune_telemetry(500, 500).unwrap(), 2 + 10);
+        assert_eq!(counters(), (3, 9));
+        assert_eq!(store.load_resource_calibrations().unwrap(), calibrations);
+        // A second pass merges into the rollup instead of replacing it.
+        assert_eq!(store.prune_telemetry(2_000, 2_000).unwrap(), 1);
+        assert_eq!(counters(), (3, 9));
+    }
 
     #[test]
     fn dirty_tracking_skips_redundant_sqlite_writes() {

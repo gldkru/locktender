@@ -238,13 +238,14 @@ impl<L: CiBackend> ClusterSlotRunner<L> {
         };
         let slot_ref = format!("+{}:refs/locktender/slot-{}", spec.commit_sha.as_str(), spec.slot);
         let base_ref = format!("+{}:refs/locktender/base-{}", spec.base_sha.as_str(), spec.slot);
+        let limits = self.coordinator_git.network_limits().clone();
         tokio::task::spawn_blocking(move || {
-            let out = locktender_git::network_git()
-                .arg("--git-dir")
+            let mut cmd = locktender_git::network_git();
+            cmd.arg("--git-dir")
                 .arg(&coord_bare)
-                .args(["push", "--quiet", &push_target, &slot_ref, &base_ref])
-                .output()
-                .map_err(|e| AdapterError::Runner(format!("git push to worker failed: {e}")))?;
+                .args(["push", "--quiet", &push_target, &slot_ref, &base_ref]);
+            let out = locktender_git::run_network_git(cmd, "git push to worker", &limits)
+                .map_err(|e| AdapterError::Runner(e.to_string()))?;
             if !out.status.success() {
                 return Err(AdapterError::Runner(format!(
                     "git push to remote slot failed: {}",

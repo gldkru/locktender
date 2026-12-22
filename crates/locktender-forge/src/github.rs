@@ -419,6 +419,23 @@ impl Forge for GitHubForge {
             return Ok(());
         }
         for &pr in prs {
+            // Closing comes first and is idempotent, so a failed call can simply be repeated.
+            let close_url = self.repo_url(&format!("/pulls/{pr}"));
+            let close_body = GhClosePullBody { state: "closed" };
+            let resp = self
+                .limiter
+                .send("PATCH", &close_url, Replay::Safe, || {
+                    self.client.patch(&close_url).json(&close_body)
+                })
+                .await?;
+            if !resp.status().is_success() {
+                let code = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(AdapterError::Forge(format!(
+                    "PATCH {close_url} returned {code}: {text}"
+                )));
+            }
+
             let labels_to_remove: Vec<String> = self
                 .observed_queue_labels
                 .lock()
@@ -430,7 +447,6 @@ impl Forge for GitHubForge {
             }
 
             let comment_url = self.repo_url(&format!("/issues/{pr}/comments"));
-            let close_url = self.repo_url(&format!("/pulls/{pr}"));
             let comment = format!(
                 "<!-- locktender:landed strategy={} tip={} -->\nLanded on target branch in `{}` via Locktender (`{}`).",
                 strategy.as_str(),
@@ -439,14 +455,15 @@ impl Forge for GitHubForge {
                 strategy.as_str(),
             );
             let comment_body = GhCommentBody { body: &comment };
-            let close_body = GhClosePullBody { state: "closed" };
-            let comment_fut = self.limiter.send("POST", &comment_url, Replay::Never, || {
-                self.client.post(&comment_url).json(&comment_body)
-            });
-            let close_fut = self.limiter.send("PATCH", &close_url, Replay::Safe, || {
-                self.client.patch(&close_url).json(&close_body)
-            });
-            let _ = tokio::join!(comment_fut, close_fut);
+            let commented = self
+                .limiter
+                .send("POST", &comment_url, Replay::Never, || {
+                    self.client.post(&comment_url).json(&comment_body)
+                })
+                .await;
+            if let Err(err) = commented {
+                eprintln!("[locktender] landed PR #{pr} is closed, but commenting failed: {err}");
+            }
         }
         Ok(())
     }

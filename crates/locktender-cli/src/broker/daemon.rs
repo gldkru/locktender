@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Context;
 use locktender_forge::webhooks::spawn_webhook_listener_with_policy;
 
+use super::shutdown::ShutdownSignal;
 use super::webhooks::{Wake, WebhookDebouncer, next_wake, slot_ticker};
 use super::{DaemonExit, MultiRepoBroker};
 use crate::config::{DaemonConfig, ProjectSet};
@@ -32,13 +33,22 @@ fn refresh_projects(root: &DaemonConfig, projects: &mut ProjectSet, broker: &mut
     broker.set_desired(loaded.projects);
 }
 
+async fn shut_down(broker: &MultiRepoBroker) -> DaemonExit {
+    println!("locktender shutting down cleanly: cancelling active warm slots...");
+    broker.shutdown_all().await;
+    DaemonExit::Shutdown
+}
+
 pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Result<DaemonExit> {
+    let mut shutdown = ShutdownSignal::install().context("failed to install signal handlers")?;
     let mut root = DaemonConfig::load(config_path)?;
     let webhooks = root.webhooks()?;
     let mut projects = ProjectSet::default();
     let mut broker = MultiRepoBroker::with_github_api_base(github_api_base);
     refresh_projects(&root, &mut projects, &mut broker);
-    broker.reconcile(Instant::now()).await;
+    if shutdown.guard(broker.reconcile(Instant::now())).await.is_none() {
+        return Ok(shut_down(&broker).await);
+    }
 
     let mut webhook_rx = if webhooks.enabled {
         let secret = std::env::var(&webhooks.secret_env)
@@ -84,17 +94,16 @@ pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Re
 
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                println!("locktender shutting down cleanly: cancelling active warm slots...");
-                broker.shutdown_all().await;
-                return Ok(DaemonExit::Shutdown);
-            }
+            () = shutdown.recv() => return Ok(shut_down(&broker).await),
             wake = next_wake(&mut ticker, &mut webhook_rx) => {
                 if let Wake::Webhook(hint_key) = wake {
                     debouncer.mark_dirty(hint_key);
                     let due = debouncer.take_due(Instant::now());
                     if !due.is_empty() {
-                        broker.tick_all(unix_now(), Instant::now(), &due).await;
+                        let pass = broker.tick_all(unix_now(), Instant::now(), &due);
+                        if shutdown.guard(pass).await.is_none() {
+                            return Ok(shut_down(&broker).await);
+                        }
                     }
                     continue;
                 }
@@ -124,13 +133,20 @@ pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Re
                         broker.desired.len()
                     );
                 }
-                if broker.reconcile(Instant::now()).await {
-                    debouncer.set_repos(broker.instances.iter().map(|i| i.slug.as_str()));
+                match shutdown.guard(broker.reconcile(Instant::now())).await {
+                    Some(true) => {
+                        debouncer.set_repos(broker.instances.iter().map(|i| i.slug.as_str()));
+                    }
+                    Some(false) => {}
+                    None => return Ok(shut_down(&broker).await),
                 }
 
                 // Flush coalesced webhook wakeups whose debounce window has elapsed.
                 let ready_hints = debouncer.take_due(Instant::now());
-                broker.tick_all(unix_now(), Instant::now(), &ready_hints).await;
+                let pass = broker.tick_all(unix_now(), Instant::now(), &ready_hints);
+                if shutdown.guard(pass).await.is_none() {
+                    return Ok(shut_down(&broker).await);
+                }
 
                 let Some(watcher) = upgrade.as_mut() else {
                     continue;

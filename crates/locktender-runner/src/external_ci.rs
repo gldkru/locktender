@@ -83,13 +83,14 @@ impl ExternalCiBackend {
             Some(sha) => format!("+{sha}:{staging_ref}"),
             None => format!(":{staging_ref}"),
         };
+        let limits = self.git.network_limits().clone();
         tokio::task::spawn_blocking(move || {
-            let out = std::process::Command::new("git")
-                .arg("--git-dir")
+            let mut cmd = locktender_git::network_git();
+            cmd.arg("--git-dir")
                 .arg(&bare)
-                .args(["push", "--quiet", "origin", &refspec])
-                .output()
-                .map_err(|e| AdapterError::Runner(format!("git push staging ref failed: {e}")))?;
+                .args(["push", "--quiet", "origin", &refspec]);
+            let out = locktender_git::run_network_git(cmd, "git push staging ref", &limits)
+                .map_err(|e| AdapterError::Runner(e.to_string()))?;
             if !out.status.success() && is_push {
                 return Err(AdapterError::Runner(format!(
                     "git push `{refspec}` failed: {}",

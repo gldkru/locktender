@@ -646,6 +646,23 @@ pub struct QueueState {
     /// waiting (or last re-issued their `InspectMainDrift`).
     #[serde(default)]
     pub drift_inspect_since: BTreeMap<BatchId, UnixSecs>,
+    /// PRs landed (or being landed) as rewritten commits, which the forge cannot recognize as
+    /// merged by itself: each stays here until `Forge` closed it, across failures and restarts.
+    #[serde(default)]
+    pub pending_finalizations: BTreeMap<PrNumber, PendingFinalization>,
+}
+
+/// One PR of a linear (`squash` / `rebase`) landing that the forge still has to close.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingFinalization {
+    /// PR head that was tested and landed.
+    pub head_sha: CommitSha,
+    pub landed_tip: CommitSha,
+    pub strategy: MergeStrategy,
+    /// `false` between the write-ahead record and proof that the push reached the remote.
+    pub landed: bool,
+    pub next_retry_at: UnixSecs,
+    pub attempts: u32,
 }
 
 impl QueueState {
@@ -838,6 +855,35 @@ pub enum Event {
         pr: PrNumber,
         head_sha: CommitSha,
     },
+    /// PRs that conflicted while `Effect::RestitchAndLand` rebuilt the batch: `(pr, head_sha that
+    /// was restitched, conflicting files)`. A PR whose head moved on meanwhile stays queued.
+    RestitchConflicted {
+        now: UnixSecs,
+        conflicts: Vec<(PrNumber, CommitSha, Vec<String>)>,
+    },
+    /// Write-ahead record of a linear landing, sent (and persisted) before the push of `new_tip`.
+    LinearLandPrepared {
+        batch_id: BatchId,
+        new_tip: CommitSha,
+        strategy: MergeStrategy,
+        prs: Vec<PrNumber>,
+    },
+    /// Outcome of a prepared linear landing whose push result was lost (error or restart).
+    LinearLandResolved {
+        new_tip: CommitSha,
+        landed: bool,
+    },
+    /// The forge closed `pr` after its linear landing as `landed_tip`.
+    PrFinalized {
+        pr: PrNumber,
+        landed_tip: CommitSha,
+    },
+    /// The forge failed to close `pr`; it is retried with backoff on later `SyncCandidates`.
+    PrFinalizeFailed {
+        now: UnixSecs,
+        pr: PrNumber,
+        landed_tip: CommitSha,
+    },
     /// Parks a verified green batch in persistent `state.policy_held_lands` when a `pre_land` `PolicyGate` denies.
     BatchHeldByPolicy {
         now: UnixSecs,
@@ -909,6 +955,12 @@ pub enum Effect {
         head_sha: CommitSha,
         reason: RejectionReason,
     },
+    /// Closes `pr` on the forge: it landed as part of `landed_tip` through a linear `strategy`.
+    FinalizeLandedPr {
+        pr: PrNumber,
+        landed_tip: CommitSha,
+        strategy: MergeStrategy,
+    },
     /// Operator-visible decision with no side effect beyond logging/auditing (e.g. a content-looking
     /// remote refusal not attributed for lack of evidence, an infra outage declared/cleared).
     Audit {
@@ -952,6 +1004,10 @@ const INFRA_OUTAGE_BACKOFF_MAX_SECS: u64 = 5 * 60;
 const OUTAGE_BENCH_MAX_SECS: u64 = 10 * 60;
 const REJECT_RETRY_BASE_SECS: u64 = 30;
 const REJECT_RETRY_MAX_SECS: u64 = 10 * 60;
+const FINALIZE_RETRY_BASE_SECS: u64 = 30;
+const FINALIZE_RETRY_MAX_SECS: u64 = 10 * 60;
+/// Failed attempts to close a landed PR (about 16 hours of backoff) before giving up on it.
+const MAX_FINALIZE_ATTEMPTS: u32 = 100;
 
 /// `base * 2^(attempt-1)`, capped at `max` (`attempt` is 1-based).
 fn exp_backoff_secs(base: u64, attempt: u32, max: u64) -> u64 {
@@ -970,6 +1026,7 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
         } => {
             reap_wedged_transitions(state, now, &mut effects);
             sync_open_candidates(state, now, open_candidates, &mut effects);
+            emit_due_finalizations(state, now, &mut effects);
             handle_main_update(state, now, &main_sha, config, &mut effects);
             schedule_slots(state, now, config, &mut effects);
         }
@@ -1521,6 +1578,7 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                     state.settled_at.insert(*pr, now);
                 }
             }
+            mark_linear_land_landed(state, &new_main_sha, &mut effects);
             // Our own landing proves the remote accepts pushes again, so this lane's Policy backoff
             // and strikes reset, and content backoffs lift everywhere (the solo re-verify may now
             // gather its evidence). Another lane's Policy backoff survives: a refusal that keeps
@@ -1923,6 +1981,93 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
                 state.pending_rejection_retry.remove(&pr);
             }
         }
+        Event::RestitchConflicted { now, conflicts } => {
+            for (pr, head_sha, conflicting_files) in conflicts {
+                if state.candidates.get(&pr).is_some_and(|c| c.head_sha == head_sha) {
+                    reject_pr(
+                        state,
+                        pr,
+                        now,
+                        RejectionReason::MergeConflict { conflicting_files },
+                        &mut effects,
+                    );
+                }
+            }
+        }
+        Event::LinearLandPrepared {
+            batch_id,
+            new_tip,
+            strategy,
+            prs,
+        } => {
+            let shas = state.landing_batch_shas.get(&batch_id);
+            for pr in prs {
+                let head_sha = shas
+                    .and_then(|m| m.get(&pr))
+                    .or_else(|| state.candidates.get(&pr).map(|c| &c.head_sha));
+                let Some(head_sha) = head_sha.cloned() else {
+                    continue;
+                };
+                state.pending_finalizations.insert(
+                    pr,
+                    PendingFinalization {
+                        head_sha,
+                        landed_tip: new_tip.clone(),
+                        strategy,
+                        landed: false,
+                        next_retry_at: 0,
+                        attempts: 0,
+                    },
+                );
+            }
+        }
+        Event::LinearLandResolved { new_tip, landed } => {
+            if landed {
+                mark_linear_land_landed(state, &new_tip, &mut effects);
+            } else {
+                state
+                    .pending_finalizations
+                    .retain(|_, p| p.landed || p.landed_tip != new_tip);
+            }
+        }
+        Event::PrFinalized { pr, landed_tip } => {
+            if state
+                .pending_finalizations
+                .get(&pr)
+                .is_some_and(|p| p.landed_tip == landed_tip)
+            {
+                state.pending_finalizations.remove(&pr);
+            }
+        }
+        Event::PrFinalizeFailed {
+            now,
+            pr,
+            landed_tip,
+        } => {
+            if let Some(pending) = state
+                .pending_finalizations
+                .get_mut(&pr)
+                .filter(|p| p.landed_tip == landed_tip)
+            {
+                pending.attempts += 1;
+                pending.next_retry_at = now.saturating_add(exp_backoff_secs(
+                    FINALIZE_RETRY_BASE_SECS,
+                    pending.attempts,
+                    FINALIZE_RETRY_MAX_SECS,
+                ));
+                if pending.attempts >= MAX_FINALIZE_ATTEMPTS {
+                    state.pending_finalizations.remove(&pr);
+                    effects.push(Effect::Audit {
+                        kind: "pr_finalize_abandoned".into(),
+                        prs: vec![pr],
+                        detail: format!(
+                            "landed as {} but the forge refused to close it {MAX_FINALIZE_ATTEMPTS} times; close it by hand",
+                            landed_tip.as_str()
+                        ),
+                    });
+                }
+            }
+        }
         Event::BatchHeldByPolicy {
             now,
             batch_id,
@@ -1987,6 +2132,38 @@ pub fn step(state: &mut QueueState, event: Event, config: &QueueConfig) -> Vec<E
     }
 
     effects
+}
+
+/// The push of `landed_tip` is proven: its PRs may now be closed on the forge.
+fn mark_linear_land_landed(
+    state: &mut QueueState,
+    landed_tip: &CommitSha,
+    effects: &mut Vec<Effect>,
+) {
+    for (&pr, pending) in &mut state.pending_finalizations {
+        if !pending.landed && pending.landed_tip == *landed_tip {
+            pending.landed = true;
+            effects.push(Effect::FinalizeLandedPr {
+                pr,
+                landed_tip: pending.landed_tip.clone(),
+                strategy: pending.strategy,
+            });
+        }
+    }
+}
+
+/// Retries closing landed PRs whose backoff elapsed. Not limited to PRs still listed as queued:
+/// a half-finished close may already have removed the queue label.
+fn emit_due_finalizations(state: &QueueState, now: UnixSecs, effects: &mut Vec<Effect>) {
+    for (&pr, pending) in &state.pending_finalizations {
+        if pending.landed && now >= pending.next_retry_at {
+            effects.push(Effect::FinalizeLandedPr {
+                pr,
+                landed_tip: pending.landed_tip.clone(),
+                strategy: pending.strategy,
+            });
+        }
+    }
 }
 
 fn all_tested_shas_current(state: &QueueState, batch: &BatchRun) -> bool {
@@ -2808,6 +2985,16 @@ fn sync_open_candidates(
             // Author pushed a fresh commit -> clear pending rejection and let the new SHA enter the queue.
             state.pending_rejections.remove(&pr.number);
             state.pending_rejection_retry.remove(&pr.number);
+        }
+        if let Some(pending) = state.pending_finalizations.get(&pr.number)
+            && pending.landed
+        {
+            if pending.head_sha == pr.head_sha {
+                // Already in the target branch, only its close is outstanding.
+                continue;
+            }
+            // New work was pushed after the landing: the PR must stay open.
+            state.pending_finalizations.remove(&pr.number);
         }
         if let Some(settled_sha) = state.settled_prs.get(&pr.number) {
             let settled_ts = state.settled_at.get(&pr.number).copied().unwrap_or(0);
@@ -3688,6 +3875,136 @@ fn dispatch_assembly(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn linear_landing(state: &mut QueueState, cfg: &QueueConfig) {
+        state.candidates.insert(1, mk_pr(1, Priority::P2, 1, 0));
+        let _ = step(
+            state,
+            Event::LinearLandPrepared {
+                batch_id: 7,
+                new_tip: "tip".into(),
+                strategy: MergeStrategy::Squash,
+                prs: vec![1],
+            },
+            cfg,
+        );
+    }
+
+    fn sync(state: &mut QueueState, now: UnixSecs, open: Vec<CandidatePr>, cfg: &QueueConfig) -> Vec<Effect> {
+        step(
+            state,
+            Event::SyncCandidates {
+                now,
+                main_sha: "tip".into(),
+                open_candidates: open,
+            },
+            cfg,
+        )
+    }
+
+    fn finalizes(effects: &[Effect]) -> bool {
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::FinalizeLandedPr { pr: 1, .. }))
+    }
+
+    #[test]
+    fn failed_close_of_a_squashed_pr_is_retried_with_backoff_until_confirmed() {
+        let cfg = QueueConfig::default();
+        let mut state = QueueState::default();
+        linear_landing(&mut state, &cfg);
+        let landed = step(
+            &mut state,
+            Event::BatchLanded {
+                now: 100,
+                batch_id: 7,
+                new_main_sha: "tip".into(),
+                merged_prs: vec![1],
+            },
+            &cfg,
+        );
+        assert!(finalizes(&landed));
+        let _ = step(
+            &mut state,
+            Event::PrFinalizeFailed {
+                now: 100,
+                pr: 1,
+                landed_tip: "tip".into(),
+            },
+            &cfg,
+        );
+        // The label is already gone, so the PR is no longer listed; its close must survive that.
+        assert!(!finalizes(&sync(&mut state, 101, vec![], &cfg)));
+        assert!(finalizes(&sync(&mut state, 130, vec![], &cfg)));
+        let _ = step(
+            &mut state,
+            Event::PrFinalized {
+                pr: 1,
+                landed_tip: "tip".into(),
+            },
+            &cfg,
+        );
+        assert!(!finalizes(&sync(&mut state, 5_000, vec![], &cfg)));
+    }
+
+    #[test]
+    fn lost_push_result_is_resolved_before_the_pr_can_be_queued_again() {
+        let cfg = QueueConfig::default();
+        let mut state = QueueState::default();
+        linear_landing(&mut state, &cfg);
+        let mut not_landed = state.clone();
+
+        let resolved = step(
+            &mut state,
+            Event::LinearLandResolved {
+                new_tip: "tip".into(),
+                landed: true,
+            },
+            &cfg,
+        );
+        assert!(finalizes(&resolved));
+        let _ = sync(&mut state, 200, vec![mk_pr(1, Priority::P2, 1, 0)], &cfg);
+        assert!(!state.candidates.contains_key(&1), "a landed PR must not run again");
+
+        let mut newer = mk_pr(1, Priority::P2, 1, 0);
+        newer.head_sha = "newer".into();
+        assert!(!finalizes(&sync(&mut state, 210, vec![newer], &cfg)));
+        assert!(state.candidates.contains_key(&1), "new work stays open and queued");
+
+        let dropped = step(
+            &mut not_landed,
+            Event::LinearLandResolved {
+                new_tip: "tip".into(),
+                landed: false,
+            },
+            &cfg,
+        );
+        assert!(!finalizes(&dropped));
+        assert!(not_landed.pending_finalizations.is_empty());
+        assert!(not_landed.candidates.contains_key(&1));
+    }
+
+    #[test]
+    fn restitch_conflict_rejects_only_the_head_that_was_restitched() {
+        let cfg = QueueConfig::default();
+        let mut state = QueueState::default();
+        state.candidates.insert(1, mk_pr(1, Priority::P2, 1, 0));
+        state.candidates.insert(2, mk_pr(2, Priority::P2, 1, 0));
+        let effects = step(
+            &mut state,
+            Event::RestitchConflicted {
+                now: 50,
+                conflicts: vec![
+                    (1, "sha-1".into(), vec!["a.rs".into()]),
+                    (2, "sha-stale".into(), vec!["a.rs".into()]),
+                ],
+            },
+            &cfg,
+        );
+        assert!(matches!(effects.as_slice(), [Effect::RejectPr { pr: 1, .. }]));
+        assert_eq!(state.settled_prs.get(&1), Some(&"sha-1".into()));
+        assert!(state.candidates.contains_key(&2));
+    }
 
     fn mk_pr(number: PrNumber, priority: Priority, files: usize, enqueued_at: UnixSecs) -> CandidatePr {
         CandidatePr {
@@ -5789,6 +6106,7 @@ mod tests {
                     }
                     Effect::SettleNoopPrs { .. }
                     | Effect::CancelSlotRun { .. }
+                    | Effect::FinalizeLandedPr { .. }
                     | Effect::Audit { .. } => Vec::new(),
                     other => panic!("unexpected effect in single-slot harness: {other:?}"),
                 };
@@ -6578,7 +6896,9 @@ mod tests {
                             }
                         }
                         Effect::RejectPr { pr, .. } => panic!("Policy refusal rejected #{pr}"),
-                        Effect::SettleNoopPrs { .. } | Effect::Audit { .. } => {}
+                        Effect::SettleNoopPrs { .. }
+                        | Effect::FinalizeLandedPr { .. }
+                        | Effect::Audit { .. } => {}
                     }
                 }
             }

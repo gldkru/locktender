@@ -7,6 +7,7 @@
 
 mod daemon;
 mod instance;
+mod shutdown;
 mod webhooks;
 
 pub use daemon::run_daemon;
@@ -15,17 +16,21 @@ pub use webhooks::WebhookDebouncer;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use locktender_core::UnixSecs;
 use locktender_runner::CiBackend;
 
 use crate::config::AppConfig;
+use crate::engine::RemoteSync;
+use instance::{FetchStep, build_cancellable};
 
 /// Why [`run_daemon`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonExit {
-    /// Ctrl-C / SIGINT.
+    /// SIGTERM, or Ctrl-C / SIGINT.
     Shutdown,
     /// A validated new binary is installed and nothing is running: restart on it.
     Upgrade,
@@ -33,6 +38,13 @@ pub enum DaemonExit {
 
 /// Pause before retrying a project whose instance failed to build (e.g. an unreachable remote).
 const BUILD_RETRY: Duration = Duration::from_secs(60);
+/// A project build (its first clone) taking longer continues in the background.
+const BUILD_GRACE: Duration = Duration::from_secs(5);
+
+struct PendingBuild {
+    cfg: AppConfig,
+    task: tokio::task::JoinHandle<anyhow::Result<ManagedRepoInstance>>,
+}
 
 pub struct MultiRepoBroker {
     pub instances: Vec<ManagedRepoInstance>,
@@ -41,6 +53,10 @@ pub struct MultiRepoBroker {
     desired: Vec<AppConfig>,
     /// Earliest rebuild of a desired project (by `root_dir`) whose last build failed.
     build_retry_at: BTreeMap<PathBuf, Instant>,
+    /// Builds that outlived [`BUILD_GRACE`]; they hold their `root_dir` and slots.
+    building: Vec<PendingBuild>,
+    /// Aborts clones, fetches and pushes of instances built here once the daemon stops.
+    network_cancel: Arc<AtomicBool>,
     /// Draining for a binary upgrade: no instance (including new ones) starts slot runs.
     upgrade_draining: bool,
     github_api_base: String,
@@ -54,6 +70,8 @@ impl MultiRepoBroker {
             round_robin_cursor: 0,
             desired: Vec::new(),
             build_retry_at: BTreeMap::new(),
+            building: Vec::new(),
+            network_cancel: Arc::default(),
             upgrade_draining: false,
             github_api_base: "https://api.github.com".into(),
         }
@@ -115,7 +133,10 @@ impl MultiRepoBroker {
         let mut changed = false;
         let mut i = 0;
         while i < self.instances.len() {
-            if self.instances[i].retiring && self.instances[i].orch.is_idle() {
+            if self.instances[i].retiring
+                && self.instances[i].orch.is_idle()
+                && !self.instances[i].is_fetching()
+            {
                 let inst = self.instances.remove(i);
                 for s in inst.orch.all_slots() {
                     let _ = CiBackend::cancel_slot(&inst.orch.ci, s).await;
@@ -128,7 +149,11 @@ impl MultiRepoBroker {
             }
         }
 
-        for cfg in &self.desired {
+        for build in std::mem::take(&mut self.building) {
+            changed |= self.advance_build(build, Duration::ZERO, mono).await;
+        }
+
+        for cfg in self.desired.clone() {
             let root = &cfg.storage.root_dir;
             if self.build_retry_at.get(root).is_some_and(|at| mono < *at) {
                 continue;
@@ -136,33 +161,79 @@ impl MultiRepoBroker {
             let slots = cfg.claimed_slots();
             let occupied = self.instances.iter().any(|inst| {
                 inst.root_dir == *root || inst.orch.all_slots().iter().any(|s| slots.contains(s))
+            }) || self.building.iter().any(|b| {
+                b.cfg.storage.root_dir == *root
+                    || b.cfg.claimed_slots().iter().any(|s| slots.contains(s))
             });
             if occupied {
                 continue;
             }
-            match build_repo_instance(cfg, &self.github_api_base) {
-                Ok(mut inst) => {
-                    inst.orch.set_draining(self.upgrade_draining);
-                    println!(
-                        "[locktender:{}] online: root={} slots={slots:?}",
-                        inst.slug,
-                        root.display()
-                    );
-                    self.build_retry_at.remove(root);
-                    self.instances.push(inst);
-                    changed = true;
-                }
-                Err(err) => {
-                    eprintln!(
-                        "[locktender:{}] cannot start, retrying in {}s: {err:#}",
-                        cfg.slug(),
-                        BUILD_RETRY.as_secs()
-                    );
-                    self.build_retry_at.insert(root.clone(), mono + BUILD_RETRY);
-                }
-            }
+            let (task_cfg, api_base) = (cfg.clone(), self.github_api_base.clone());
+            let cancel = Arc::clone(&self.network_cancel);
+            let task = tokio::task::spawn_blocking(move || {
+                build_cancellable(&task_cfg, &api_base, cancel)
+            });
+            let build = PendingBuild { cfg, task };
+            changed |= self.advance_build(build, BUILD_GRACE, mono).await;
         }
         changed
+    }
+
+    /// Waits up to `grace` for `build`, then adopts the finished instance or keeps it pending.
+    /// Returns whether an instance was added.
+    async fn advance_build(
+        &mut self,
+        mut build: PendingBuild,
+        grace: Duration,
+        mono: Instant,
+    ) -> bool {
+        let res = match tokio::time::timeout(grace, &mut build.task).await {
+            Ok(joined) => joined.unwrap_or_else(|err| Err(err.into())),
+            Err(_) => {
+                if !grace.is_zero() {
+                    println!(
+                        "[locktender:{}] still cloning, continuing in the background",
+                        build.cfg.slug()
+                    );
+                }
+                self.building.push(build);
+                return false;
+            }
+        };
+        let cfg = &build.cfg;
+        let root = &cfg.storage.root_dir;
+        match res {
+            Ok(mut inst) => {
+                // The project may have been removed or changed while it was cloning.
+                let wanted = self.desired.iter().find(|c| c.storage.root_dir == *root);
+                match wanted.filter(|c| c.restart_key() == inst.restart_key) {
+                    Some(current) => {
+                        inst.orch
+                            .apply_hot_reloaded_settings(current.to_engine_settings());
+                    }
+                    None => return false,
+                }
+                inst.orch.set_draining(self.upgrade_draining);
+                println!(
+                    "[locktender:{}] online: root={} slots={:?}",
+                    inst.slug,
+                    root.display(),
+                    cfg.claimed_slots()
+                );
+                self.build_retry_at.remove(root);
+                self.instances.push(inst);
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "[locktender:{}] cannot start, retrying in {}s: {err:#}",
+                    cfg.slug(),
+                    BUILD_RETRY.as_secs()
+                );
+                self.build_retry_at.insert(root.clone(), mono + BUILD_RETRY);
+                false
+            }
+        }
     }
 
     fn scheduling_order(&self, now: UnixSecs) -> Vec<usize> {
@@ -240,9 +311,19 @@ impl MultiRepoBroker {
                 || webhook_hints
                     .iter()
                     .any(|hint| inst.slug.eq_ignore_ascii_case(hint));
-            let do_sync = inst.sync_due(mono, matches_webhook);
+            inst.run_retention_if_due(mono);
+            let sync_due = inst.sync_due(mono, matches_webhook);
             let started = Instant::now();
-            let res = inst.orch.tick(now, do_sync).await;
+            let (sync, fetch_err) = match inst.advance_fetch(sync_due).await {
+                // One unreachable remote must not hold up the other repos.
+                FetchStep::Running => continue,
+                FetchStep::NotNeeded => (RemoteSync::Skip, None),
+                FetchStep::Done(Ok(())) => (RemoteSync::Fetched, None),
+                FetchStep::Done(Err(err)) => (RemoteSync::Skip, Some(err)),
+            };
+            let do_sync = sync == RemoteSync::Fetched || fetch_err.is_some();
+            let ticked = inst.orch.tick_with(now, sync).await;
+            let res = fetch_err.map_or(Ok(()), Err).and(ticked);
             if do_sync {
                 // Anchor the next sync at the end of this (possibly slow) tick, so its backoff
                 // is not already in the past.
@@ -267,7 +348,9 @@ impl MultiRepoBroker {
     }
 
     pub async fn shutdown_all(&self) {
+        self.network_cancel.store(true, Ordering::Relaxed);
         for inst in &self.instances {
+            inst.orch.git.cancel_network();
             for s in inst.orch.all_slots() {
                 let _ = CiBackend::cancel_slot(&inst.orch.ci, s).await;
             }
@@ -283,7 +366,7 @@ mod tests {
     use crate::config::{DaemonConfig, ProjectSet};
     use crate::git_forge::RuntimeForge;
     use crate::test_support::{
-        host_with_projects_dir, origin_with_branch, project_toml, two_repo_setup,
+        host_with_projects_dir, origin_with_branch, project_toml, run_git, two_repo_setup,
     };
     use locktender_core::Priority;
     use locktender_forge::github::{GitHubForge, GitHubForgeConfig};
@@ -506,6 +589,43 @@ mod tests {
             beta.consecutive_sync_failures
         );
         assert!(beta.next_sync_at > t0 + Duration::from_secs(secs));
+    }
+
+    #[tokio::test]
+    async fn hanging_remote_of_one_repo_does_not_stall_the_others_or_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let (expanded, _, _) = two_repo_setup(tmp.path());
+        let instances: Vec<_> = expanded
+            .iter()
+            .map(|rc| build_repo_instance(rc, "https://api.github.com").unwrap())
+            .collect();
+        instances[0]
+            .orch
+            .store
+            .enqueue_branch_with_author("feat/one", Priority::P2, Some("alice"), 100)
+            .unwrap();
+        // repo-beta's SSH transport accepts the connection and never answers.
+        let beta_bare = instances[1].orch.git.bare_dir().to_path_buf();
+        run_git(&beta_bare, &["config", "core.sshCommand", "sleep 600 #"]);
+        run_git(&beta_bare, &["remote", "set-url", "origin", "ssh://git@unreachable/beta.git"]);
+
+        let mut broker = MultiRepoBroker::new(instances);
+        let t0 = Instant::now();
+        let mut now = 1_000u64;
+        while !landed(&broker.instances[0]) {
+            assert!(t0.elapsed() < Duration::from_secs(20), "repo-alpha is stalled by repo-beta");
+            broker.tick_all(now, Instant::now(), &["*".to_owned()]).await;
+            now += 1;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(broker.instances[1].is_fetching());
+
+        broker.shutdown_all().await;
+        let stopping = Instant::now();
+        while matches!(broker.instances[1].advance_fetch(false).await, FetchStep::Running) {
+            assert!(stopping.elapsed() < Duration::from_secs(5), "fetch outlived shutdown");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test]

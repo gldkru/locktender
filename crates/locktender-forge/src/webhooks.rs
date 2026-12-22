@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ring::hmac;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,114 +24,30 @@ pub struct WebhookWakeEvent {
     pub repo_hint: Option<String>,
 }
 
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-/// Pure-Rust FIPS 180-4 SHA-256 (zero external crate dependencies).
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        for (st, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *st = st.wrapping_add(delta);
-        }
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+/// Checks a GitHub `X-Hub-Signature-256` value (`sha256=<hex HMAC>`) in constant time.
+fn verify_github_signature(secret: &[u8], body: &[u8], signature: &str) -> bool {
+    let Some(tag) = signature
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix("sha256=")
+        .and_then(decode_hex)
+    else {
+        return false;
+    };
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    hmac::verify(&key, body, &tag).is_ok()
 }
 
-/// Pure-Rust RFC 2104 HMAC-SHA256 returning lowercase hex digest.
-pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = sha256(key);
-        key_block[..32].copy_from_slice(&hashed);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
     }
-
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Vec::with_capacity(64 + message.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(message);
-    let inner_hash = sha256(&inner);
-
-    let mut outer = [0u8; 96];
-    outer[..64].copy_from_slice(&opad);
-    outer[64..].copy_from_slice(&inner_hash);
-    let digest = sha256(&outer);
-
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
+    pairs
+        .iter()
+        .map(|&[hi, lo]| Some(digit(hi)? << 4 | digit(lo)?))
+        .collect()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -266,8 +183,7 @@ async fn handle_webhook_connection(
         && !sec.is_empty()
     {
         let verified = if let Some(ref sig) = gh_sig {
-            let expected = format!("sha256={}", hmac_sha256_hex(sec.as_bytes(), body));
-            constant_time_eq(sig.to_ascii_lowercase().as_bytes(), expected.as_bytes())
+            verify_github_signature(sec.as_bytes(), body, sig)
         } else if let Some(ref tok) = gl_tok {
             constant_time_eq(tok.as_bytes(), sec.as_bytes())
         } else if let Some(ref tok) = pf_tok {
@@ -424,13 +340,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hmac_sha256_matches_ietf_rfc_4231_vectors() {
-        // RFC 4231 Test Case 2:
-        let digest = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            digest,
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
+    fn github_signature_accepts_only_the_exact_hmac() {
+        // RFC 4231 Test Case 2.
+        let body = b"what do ya want for nothing?";
+        let hex = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        let verify = |sig: &str| verify_github_signature(b"Jefe", body, sig);
+        assert!(verify(&format!("sha256={hex}")));
+        assert!(verify(&format!("sha256={}", hex.to_uppercase())));
+        assert!(!verify(hex), "missing scheme");
+        assert!(!verify(&format!("sha256={}", &hex[..62])), "truncated");
+        assert!(!verify(&format!("sha256={}", &hex[..63])), "odd length");
+        assert!(!verify("sha256="), "empty");
+        assert!(!verify(&format!("sha256=zz{}", &hex[2..])), "not hex");
+        assert!(!verify_github_signature(b"Jeff", body, &format!("sha256={hex}")));
+    }
+
+    fn github_signature(secret: &[u8], body: &[u8]) -> String {
+        let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, secret), body);
+        let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256={hex}")
     }
 
     #[tokio::test]
@@ -454,7 +382,7 @@ mod tests {
 
         // 2. Valid HMAC-signed GitHub webhook -> 202 Accepted + instant wakeup with repo_hint!
         let gh_body = br#"{"action":"labeled","repository":{"full_name":"corp/app"}}"#;
-        let gh_sig = format!("sha256={}", hmac_sha256_hex(b"topsecret", gh_body));
+        let gh_sig = github_signature(b"topsecret", gh_body);
         let ok_gh = client
             .post(format!("http://{addr}/webhooks/github"))
             .header("X-Hub-Signature-256", gh_sig)

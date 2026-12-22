@@ -684,6 +684,7 @@ dependencies = [
  "locktender-core",
  "locktender-git",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

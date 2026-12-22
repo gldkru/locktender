@@ -2,7 +2,7 @@
 //!
 //! Shared identically between `locktender daemon` and `locktender sim`.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use locktender_core::{
     BatchId, CandidatePr, CommitSha, ConflictResolverRule, Effect, Event, MergeStrategy, Priority,
@@ -17,7 +17,7 @@ use locktender_forge::plugins::{
 };
 use locktender_forge::{Forge, GateStatus};
 use locktender_git::{
-    BranchSyncOutcome, ConflictResolveContext, FastForwardOutcome, GitEngine, RegenSandbox,
+    BranchSyncOutcome, ConflictResolveContext, FastForwardOutcome, GitEngine, GitError, RegenSandbox,
     path_matches_any,
 };
 use locktender_resources::{HostSnapshot, sample_admission_host_snapshot};
@@ -33,6 +33,7 @@ use crate::resources::{
     AdmissionPlan, SlotDiskAndRss, candidate_batch_slot_pool, evaluate_admission,
     evaluate_config_advice,
 };
+use crate::run_log::read_run_log;
 use crate::scopes::{
     ScopeConfig, ScopeRoute, classify_pr_scope, diff_touches_unscoped_shared_path,
 };
@@ -81,6 +82,16 @@ struct PendingFailedAttempt {
 }
 
 type LandedHook = Box<dyn Fn(&[PrNumber], &CommitSha) + Send + Sync>;
+
+/// What [`Orchestrator::tick_with`] does about the remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteSync {
+    Skip,
+    /// Fetch, then reconcile PRs and `main`.
+    Fetch,
+    /// The caller already ran [`Orchestrator::spawn_fetch`].
+    Fetched,
+}
 
 pub struct Orchestrator<F, C> {
     pub state: QueueState,
@@ -413,6 +424,21 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
     /// 3. Evaluates dual-gate elastic slot admission (`RFC 0004`), drains all emitted `Effect`s to fixed point,
     ///    and checkpoints dirty state to SQLite WAL.
     pub async fn tick(&mut self, now: UnixSecs, sync_remote: bool) -> anyhow::Result<()> {
+        let sync = if sync_remote { RemoteSync::Fetch } else { RemoteSync::Skip };
+        self.tick_with(now, sync).await
+    }
+
+    /// Fetches the target branch and PR refs off the runtime. Nothing else may use the bare
+    /// repository until it finishes.
+    pub fn spawn_fetch(&self) -> tokio::task::JoinHandle<Result<(), GitError>> {
+        let git = self.git.clone();
+        let target = self.settings.target_branch.clone();
+        let refspecs = self.settings.extra_fetch_refspecs.clone();
+        tokio::task::spawn_blocking(move || git.fetch_origin_for_branch(&target, &refspecs))
+    }
+
+    /// [`Self::tick`] with the fetch optionally done beforehand.
+    pub async fn tick_with(&mut self, now: UnixSecs, sync: RemoteSync) -> anyhow::Result<()> {
         let mut pending_effects = VecDeque::new();
         let host = sample_admission_host_snapshot(
             self.git.bare_dir(),
@@ -569,11 +595,12 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
         }
         let _ = self.store.save_state(&self.state, now)?;
 
-        if sync_remote {
-            self.git.fetch_origin_for_branch(
-                &self.settings.target_branch,
-                &self.settings.extra_fetch_refspecs,
-            )?;
+        if sync != RemoteSync::Skip {
+            if sync == RemoteSync::Fetch {
+                self.spawn_fetch().await??;
+            }
+            self.resolve_lost_linear_landings(now, &host, &calibrations, &mut pending_effects)
+                .await;
             let main_sha = self
                 .forge
                 .fetch_target_head(&self.settings.target_branch)
@@ -650,6 +677,46 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
 
         let _ = self.store.save_state(&self.state, now)?;
         Ok(())
+    }
+
+    /// Settles linear landings whose push outcome is unknown (transport error or restart) by
+    /// looking for their tip in the freshly fetched target branch.
+    async fn resolve_lost_linear_landings(
+        &mut self,
+        now: UnixSecs,
+        host: &HostSnapshot,
+        calibrations: &[ProfileCalibration],
+        effects: &mut VecDeque<Effect>,
+    ) {
+        let tips: BTreeSet<CommitSha> = self
+            .state
+            .pending_finalizations
+            .values()
+            .filter(|p| !p.landed)
+            .map(|p| p.landed_tip.clone())
+            .collect();
+        if tips.is_empty() {
+            return;
+        }
+        let target = format!("refs/remotes/origin/{}", self.settings.target_branch);
+        for new_tip in tips {
+            let landed = self
+                .git
+                .rev_parse(&target)
+                .and_then(|main| self.git.is_ancestor(&new_tip, &main));
+            match landed {
+                Ok(landed) => effects.extend(step(
+                    &mut self.state,
+                    Event::LinearLandResolved { new_tip, landed },
+                    &self.settings.queue,
+                )),
+                Err(err) => eprintln!(
+                    "[locktender] cannot tell whether {} landed, retrying: {err}",
+                    new_tip.as_str()
+                ),
+            }
+        }
+        self.drain_effects(now, host, calibrations, effects).await;
     }
 
     /// Memoizes `pr_head` merge-base diff inspection in memory so repeat poll ticks across
@@ -1051,31 +1118,11 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                     // an unscoped/shared path (e.g. `shared/proto.rs`), require clean re-verification
                     // even when files have zero textual Git conflict.
                     if !self.settings.scopes.is_empty() && !input.has_git_conflict {
-                        let main_unscoped = self
-                            .git
-                            .changed_files(&old_base, &new_main)
-                            .map(|f| {
-                                diff_touches_unscoped_shared_path(
-                                    &f,
-                                    &self.settings.global_trigger_paths,
-                                    &self.settings.fast_track_paths,
-                                    &self.settings.scopes,
-                                )
-                            })
-                            .unwrap_or(false);
-                        let batch_unscoped = self
-                            .git
-                            .changed_files(&old_base, &batch_tip)
-                            .map(|f| {
-                                diff_touches_unscoped_shared_path(
-                                    &f,
-                                    &self.settings.global_trigger_paths,
-                                    &self.settings.fast_track_paths,
-                                    &self.settings.scopes,
-                                )
-                            })
-                            .unwrap_or(false);
-                        if main_unscoped || batch_unscoped {
+                        let main_diff = self.git.changed_files(&old_base, &new_main);
+                        let batch_diff = self.git.changed_files(&old_base, &batch_tip);
+                        if self.may_touch_shared_path(main_diff)
+                            || self.may_touch_shared_path(batch_diff)
+                        {
                             input.touched_global_trigger = true;
                         }
                     }
@@ -1224,25 +1271,19 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                             prs: chain.noop_prs,
                         });
                     }
-                    for (pr, files) in chain.rejected_conflicts {
-                        let Some(head_sha) = restitch_shas.get(&pr).cloned() else {
-                            continue;
-                        };
-                        // Leave the queue and settle exactly like core's `reject_pr`: otherwise the
-                        // PR is re-assembled (and rejected twice), and a failed forge call is never
-                        // retried (`PrRejectionFailed` only retries a PR settled at that SHA).
-                        self.state.first_seen_at.remove(&pr);
-                        self.state.proven_bug_sets.retain(|set| !set.contains(&pr));
-                        self.state.candidates.remove(&pr);
-                        self.state.settled_prs.insert(pr, head_sha.clone());
-                        self.state.settled_at.insert(pr, now);
-                        queue.push_back(Effect::RejectPr {
-                            pr,
-                            head_sha,
-                            reason: RejectionReason::MergeConflict {
-                                conflicting_files: files,
-                            },
-                        });
+                    if !chain.rejected_conflicts.is_empty() {
+                        let conflicts = chain
+                            .rejected_conflicts
+                            .into_iter()
+                            .filter_map(|(pr, files)| {
+                                restitch_shas.get(&pr).map(|sha| (pr, sha.clone(), files))
+                            })
+                            .collect();
+                        queue.extend(step(
+                            &mut self.state,
+                            Event::RestitchConflicted { now, conflicts },
+                            &self.settings.queue,
+                        ));
                     }
                     if !chain.included_prs.is_empty() {
                         if !chain.auto_resolved.is_empty() {
@@ -1349,6 +1390,30 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                     self.emit_plugin_rejection(now, pr, &branch_label, author.as_deref(), &reason)
                         .await;
                 }
+                Effect::FinalizeLandedPr {
+                    pr,
+                    landed_tip,
+                    strategy,
+                } => {
+                    let closed = self
+                        .forge
+                        .finalize_linear_landed_prs(&[pr], &landed_tip, strategy)
+                        .await;
+                    let event = match closed {
+                        Ok(()) => Event::PrFinalized { pr, landed_tip },
+                        Err(err) => {
+                            eprintln!(
+                                "[locktender] closing landed PR #{pr} failed (queued for retry): {err}"
+                            );
+                            Event::PrFinalizeFailed {
+                                now,
+                                pr,
+                                landed_tip,
+                            }
+                        }
+                    };
+                    queue.extend(step(&mut self.state, event, &self.settings.queue));
+                }
                 Effect::Audit { kind, prs, detail } => {
                     eprintln!("[locktender] {kind} prs={prs:?}: {detail}");
                     let _ = self.store.record_audit(
@@ -1361,6 +1426,19 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                 }
             }
         }
+    }
+
+    /// Whether a drift diff reaches code outside every scope. A diff that could not be computed
+    /// may, so it forces re-verification.
+    fn may_touch_shared_path(&self, diff: Result<BTreeSet<String>, GitError>) -> bool {
+        diff.map_or(true, |files| {
+            diff_touches_unscoped_shared_path(
+                &files,
+                &self.settings.global_trigger_paths,
+                &self.settings.fast_track_paths,
+                &self.settings.scopes,
+            )
+        })
     }
 
     async fn evaluate_pre_land_gate(
@@ -1459,10 +1537,31 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
             )
             .await;
 
-        match self
-            .git
-            .fast_forward_remote(expected_base, new_tip, &self.settings.target_branch)?
-        {
+        let strategy = self.settings.merge_strategy;
+        if !strategy.preserves_second_parent() {
+            // The forge will not see these PRs as merged. Persist that they must be closed before
+            // the push, so neither a lost push result nor a crash leaves them open.
+            queue.extend(step(
+                &mut self.state,
+                Event::LinearLandPrepared {
+                    batch_id,
+                    new_tip: new_tip.clone(),
+                    strategy,
+                    prs: merged_prs.clone(),
+                },
+                &self.settings.queue,
+            ));
+            self.store.save_state(&self.state, now)?;
+        }
+
+        let pushed = {
+            let git = self.git.clone();
+            let (base, tip) = (expected_base.clone(), new_tip.clone());
+            let target = self.settings.target_branch.clone();
+            tokio::task::spawn_blocking(move || git.fast_forward_remote(&base, &tip, &target))
+                .await??
+        };
+        match pushed {
             FastForwardOutcome::Updated => {
                 // Capture branch labels BEFORE `BatchLanded` removes landed PRs from `state.candidates`,
                 // then transition `QueueState` immediately (E1c: a best-effort SQLite audit error AFTER
@@ -1494,16 +1593,6 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                 for &pr in &prs_for_post {
                     let _ = self.store.remove_priority_override(pr);
                 }
-                if !self.settings.merge_strategy.preserves_second_parent() {
-                    let _ = self
-                        .forge
-                        .finalize_linear_landed_prs(
-                            &prs_for_post,
-                            new_tip,
-                            self.settings.merge_strategy,
-                        )
-                        .await;
-                }
                 if let Some(hook) = &self.on_landed_hook {
                     hook(&prs_for_post, new_tip);
                 }
@@ -1534,10 +1623,7 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
                 }
             }
             FastForwardOutcome::RejectedNonFastForward { .. } => {
-                self.git.fetch_origin_for_branch(
-                    &self.settings.target_branch,
-                    &self.settings.extra_fetch_refspecs,
-                )?;
+                self.spawn_fetch().await??;
                 let observed = self
                     .git
                     .rev_parse(&format!("refs/remotes/origin/{}", self.settings.target_branch))?;
@@ -1642,7 +1728,7 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
     ) -> (bool, bool) {
         let full_log = attempt_log_path
             .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok());
+            .and_then(|p| read_run_log(std::path::Path::new(p)).ok());
         let junit_xml = attempt_junit_path.and_then(|p| std::fs::read_to_string(p).ok());
         let log_source = full_log.as_deref().unwrap_or(log_tail);
         let audit = extract_audit_with_registry(

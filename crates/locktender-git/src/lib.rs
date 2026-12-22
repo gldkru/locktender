@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,17 @@ use locktender_core::{
     MergeStrategy, PrNumber, SlotId, SlotWarmth, match_conflict_resolvers,
 };
 use thiserror::Error;
+
+mod process;
+
+use process::{kill_process_group, local_git, run_git_output, stdout_or_failure};
+pub use process::{
+    DEFAULT_NETWORK_TIMEOUT, HOST_GIT_CONFIG, HOST_GIT_ENV, NetworkLimits, network_git,
+    run_network_git,
+};
+
+/// Deadline of the initial clone, which transfers the whole history.
+const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 static RESOLVE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -39,6 +51,10 @@ pub enum GitError {
     },
     #[error("unexpected empty output from `{cmd}`")]
     EmptyOutput { cmd: String },
+    #[error("git command `{cmd}` timed out after {secs}s")]
+    TimedOut { cmd: String, secs: u64 },
+    #[error("git command `{cmd}` cancelled by shutdown")]
+    Cancelled { cmd: String },
     /// A `regenerate` resolver must run but the caller supplied no idle warm slot
     /// (`ConflictResolveContext::work_slot`). Transient: the caller retries once a slot frees.
     #[error("`regenerate` conflict resolver needs an idle warm slot, but none is available")]
@@ -63,7 +79,11 @@ impl GitError {
                         && lower.trim().is_empty()
                         && cmd.split_whitespace().any(|t| t == "merge-base"))
             }
-            Self::Io { .. } | Self::EmptyOutput { .. } | Self::RegenerateSlotUnavailable => false,
+            Self::Io { .. }
+            | Self::EmptyOutput { .. }
+            | Self::TimedOut { .. }
+            | Self::Cancelled { .. }
+            | Self::RegenerateSlotUnavailable => false,
         }
     }
 }
@@ -209,57 +229,6 @@ impl AutoResolveOutcome {
     }
 }
 
-/// Environment of every local (non-network) host `git` command: no `/etc/gitconfig` or
-/// `~/.gitconfig` (whose filter/driver/LFS definitions a fork's `.gitattributes` could trigger),
-/// no prompts, and no LFS smudge network fetches with host credentials. Shared verbatim with the
-/// `remote_slots` worker script.
-pub const HOST_GIT_ENV: &[(&str, &str)] = &[
-    ("GIT_CONFIG_NOSYSTEM", "1"),
-    ("GIT_CONFIG_GLOBAL", "/dev/null"),
-    ("GIT_TERMINAL_PROMPT", "0"),
-    ("GIT_LFS_SKIP_SMUDGE", "1"),
-];
-
-/// `-c` overrides of every local host `git` command, so content written into a slot by CI or
-/// `regenerate` code (hooks, fsmonitor, filters, submodules, transports) never executes on the host.
-/// Paired with an explicit `--git-dir`/`--work-tree`, the worktree's own `.git` entry is never
-/// consulted. Shared verbatim with the `remote_slots` worker script.
-pub const HOST_GIT_CONFIG: &[&str] = &[
-    "core.fsmonitor=false",
-    "core.hooksPath=/dev/null",
-    "core.untrackedCache=false",
-    "core.sshCommand=",
-    "filter.lfs.process=",
-    "filter.lfs.smudge=",
-    "filter.lfs.clean=",
-    "filter.lfs.required=false",
-    "submodule.recurse=false",
-    "diff.external=",
-    "protocol.allow=never",
-    "advice.detachedHead=false",
-];
-
-/// A local host `git` command hardened with [`HOST_GIT_ENV`] and [`HOST_GIT_CONFIG`].
-fn local_git() -> Command {
-    let mut cmd = Command::new("git");
-    cmd.envs(HOST_GIT_ENV.iter().copied());
-    for kv in HOST_GIT_CONFIG {
-        cmd.arg("-c").arg(kv);
-    }
-    cmd
-}
-
-/// A host `git` command that talks to a remote (clone/fetch/push). It keeps system/global config
-/// (credential helpers, `core.sshCommand`, `insteadOf`) so authentication works as configured, but
-/// never prompts, never runs LFS filters, and never recurses into submodules.
-pub fn network_git() -> Command {
-    let mut cmd = Command::new("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .args(["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false"]);
-    cmd
-}
-
 /// Writes `bytes` to a NEW file at `path` without following symlinks: `create_new` is
 /// `O_CREAT|O_EXCL`, which fails on any pre-existing entry, including a dangling or live symlink
 /// planted by a process racing the caller, instead of writing through it.
@@ -355,6 +324,7 @@ pub use locktender_core::path_matches_any;
 pub struct GitEngine {
     bare_dir: PathBuf,
     slots_dir: PathBuf,
+    network: NetworkLimits,
 }
 
 impl GitEngine {
@@ -362,7 +332,23 @@ impl GitEngine {
         Self {
             bare_dir: bare_dir.into(),
             slots_dir: slots_dir.into(),
+            network: NetworkLimits::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_network_limits(mut self, network: NetworkLimits) -> Self {
+        self.network = network;
+        self
+    }
+
+    pub fn network_limits(&self) -> &NetworkLimits {
+        &self.network
+    }
+
+    /// Aborts running and future fetches and pushes of this engine and all its clones (shutdown).
+    pub fn cancel_network(&self) {
+        self.network.cancel.store(true, Ordering::Relaxed);
     }
 
     pub fn bare_dir(&self) -> &Path {
@@ -415,11 +401,24 @@ impl GitEngine {
                     source,
                 })?;
             }
-            let bare_str = self.bare_dir.to_string_lossy().into_owned();
-            let clone_args = ["clone", "--bare", remote_url, &bare_str];
+            // Cloned aside and renamed: an interrupted clone must not pass for a complete one.
+            let partial = self.bare_dir.with_extension("git.partial");
+            let fs_err = |what: &str, source| GitError::Io {
+                cmd: format!("{what} {}", partial.display()),
+                source,
+            };
+            remove_path_if_exists(&partial).map_err(|e| fs_err("rm -rf", e))?;
+            let partial_str = partial.to_string_lossy().into_owned();
+            let clone_args = ["clone", "--bare", remote_url, &partial_str];
+            let cmd_desc = format!("git {}", clone_args.join(" "));
             let mut clone = network_git();
             clone.args(clone_args);
-            run_git_output(clone, format!("git {}", clone_args.join(" ")))?;
+            let limits = NetworkLimits {
+                timeout: self.network.timeout.max(CLONE_TIMEOUT),
+                cancel: Arc::clone(&self.network.cancel),
+            };
+            stdout_or_failure(&run_network_git(clone, &cmd_desc, &limits)?, cmd_desc)?;
+            std::fs::rename(&partial, &self.bare_dir).map_err(|e| fs_err("mv", e))?;
             // Enable commit-graph generation numbers in bare.git for O(1) ancestry & faster merge-tree.
             let _ = self.run_bare(&[
                 "config",
@@ -1328,13 +1327,8 @@ impl GitEngine {
         if push_ci_skip {
             cmd.args(["-o", "ci.skip"]);
         }
-        let output = cmd
-            .args(["origin", &refspec])
-            .output()
-            .map_err(|source| GitError::Io {
-                cmd: cmd_desc.clone(),
-                source,
-            })?;
+        cmd.args(["origin", &refspec]);
+        let output = run_network_git(cmd, &cmd_desc, &self.network)?;
 
         if output.status.success() {
             // Keep local remote-tracking ref in sync immediately.
@@ -2238,24 +2232,8 @@ impl GitEngine {
         let cmd_desc = format!("git --git-dir={} {}", self.bare_dir.display(), args.join(" "));
         let mut cmd = network_git();
         cmd.arg("--git-dir").arg(&self.bare_dir).args(args);
-        run_git_output(cmd, cmd_desc)
+        stdout_or_failure(&run_network_git(cmd, &cmd_desc, &self.network)?, cmd_desc)
     }
-}
-
-/// Runs a prepared `git` command, returning stdout or a `CommandFailed` carrying trimmed stderr.
-fn run_git_output(mut cmd: Command, cmd_desc: String) -> Result<String, GitError> {
-    let output = cmd.output().map_err(|source| GitError::Io {
-        cmd: cmd_desc.clone(),
-        source,
-    })?;
-    if !output.status.success() {
-        return Err(GitError::CommandFailed {
-            cmd: cmd_desc,
-            code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        });
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Checks `git diff-tree -r -z --raw --no-renames` output between the stage-A and the healed tree:
@@ -2673,29 +2651,14 @@ fn wait_regen_child(
                 .stderr(Stdio::null())
                 .status();
         }
-        #[cfg(unix)]
-        {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .status();
-        }
+        kill_process_group(pid);
         let _ = child.kill();
         let _ = child.wait();
-    };
-    let kill_leftover_group = || {
-        #[cfg(unix)]
-        {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
     };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                kill_leftover_group();
+                kill_process_group(pid);
                 if status.success() {
                     return Ok(());
                 }

@@ -987,7 +987,7 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                             effects.extend(follow);
                         }
                     }
-                    Effect::Audit { .. } => {}
+                    Effect::Audit { .. } | Effect::FinalizeLandedPr { .. } => {}
                 }
                 if burst_only
                     && let Some(at) = recovered_at

@@ -7,6 +7,8 @@ pub use locktender_flaky as flaky;
 pub mod git_forge;
 pub use locktender_core::scopes;
 pub use locktender_resources as resources;
+pub mod retention;
+pub mod run_log;
 pub mod sim;
 pub mod store;
 pub use locktender_tui as telemetry;

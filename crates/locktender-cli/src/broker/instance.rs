@@ -1,6 +1,8 @@
 //! One repository queue inside the broker: forge, runner and orchestrator wiring, sync backoff.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -8,7 +10,7 @@ use locktender_forge::external_forge::{ExternalForge, ExternalForgeConfig};
 use locktender_forge::github::{GitHubForge, GitHubForgeConfig};
 use locktender_forge::gitlab::{GitLabForge, GitLabForgeConfig};
 use locktender_forge::ratelimit::RateLimiter;
-use locktender_git::GitEngine;
+use locktender_git::{GitEngine, GitError, NetworkLimits};
 use locktender_runner::docker_runner::{
     DockerSlotRunner, DockerSlotRunnerConfig, LocalSlotBackend,
 };
@@ -19,12 +21,24 @@ use locktender_runner::remote_runner::{ClusterSlotRunner, RemoteRunnerSharedConf
 use crate::config::AppConfig;
 use crate::engine::Orchestrator;
 use crate::git_forge::{GitBranchForge, RuntimeForge};
+use crate::retention::RetentionJob;
 use crate::store::{SqliteStore, unix_now};
 
 pub type RuntimeOrchestrator = Orchestrator<RuntimeForge, ClusterSlotRunner<LocalSlotBackend>>;
 
 /// Longest pause between remote syncs of a repo whose syncs keep failing.
 const MAX_SYNC_ERROR_BACKOFF: Duration = Duration::from_secs(300);
+/// A fetch taking longer continues in the background while other repos are served.
+const FETCH_GRACE: Duration = Duration::from_secs(3);
+const RETENTION_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Remote fetch of one repo as seen by the current pass.
+pub(super) enum FetchStep {
+    /// Still running: the repo must not be ticked, its refs are changing.
+    Running,
+    NotNeeded,
+    Done(anyhow::Result<()>),
+}
 
 pub struct ManagedRepoInstance {
     pub slug: String,
@@ -42,9 +56,60 @@ pub struct ManagedRepoInstance {
     /// Removed from the project set (or changed beyond hot settings): drains, then is released.
     pub retiring: bool,
     pub orch: RuntimeOrchestrator,
+    /// Fetch that outlived [`FETCH_GRACE`].
+    fetch: Option<tokio::task::JoinHandle<Result<(), GitError>>>,
+    retention: RetentionJob,
+    next_retention_at: Instant,
+    retention_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ManagedRepoInstance {
+    /// Starts a fetch when `due`, or picks up the one already running.
+    pub(super) async fn advance_fetch(&mut self, due: bool) -> FetchStep {
+        // Only a fresh fetch is worth waiting for; a slow one is just polled on each pass.
+        let (mut task, grace) = match self.fetch.take() {
+            Some(task) => (task, Duration::ZERO),
+            None if due => (self.orch.spawn_fetch(), FETCH_GRACE),
+            None => return FetchStep::NotNeeded,
+        };
+        match tokio::time::timeout(grace, &mut task).await {
+            Ok(Ok(res)) => FetchStep::Done(res.map_err(anyhow::Error::from)),
+            Ok(Err(join_err)) => FetchStep::Done(Err(join_err.into())),
+            Err(_) => {
+                self.fetch = Some(task);
+                FetchStep::Running
+            }
+        }
+    }
+
+    pub(super) fn is_fetching(&self) -> bool {
+        self.fetch.is_some()
+    }
+
+    /// Deletes expired logs and telemetry in the background, once per [`RETENTION_EVERY`].
+    pub(super) fn run_retention_if_due(&mut self, now: Instant) {
+        if now < self.next_retention_at
+            || self.retention_task.as_ref().is_some_and(|t| !t.is_finished())
+        {
+            return;
+        }
+        self.next_retention_at = now + RETENTION_EVERY;
+        let job = self.retention.clone();
+        let slug = self.slug.clone();
+        self.retention_task = Some(tokio::task::spawn_blocking(move || {
+            match job.run(std::time::SystemTime::now()) {
+                Ok(r) if r.log_files > 0 || r.rows > 0 => println!(
+                    "[locktender:{slug}] retention: deleted {} log file(s) ({} MiB) and {} telemetry row(s)",
+                    r.log_files,
+                    r.log_bytes >> 20,
+                    r.rows
+                ),
+                Ok(_) => {}
+                Err(err) => eprintln!("[locktender:{slug}] retention failed: {err:#}"),
+            }
+        }));
+    }
+
     /// Whether this tick should sync with the remote. A webhook pulls the next poll forward,
     /// but never into a rate-limit block, a forge slow-down request, or an error backoff.
     pub(super) fn sync_due(&self, now: Instant, webhook: bool) -> bool {
@@ -88,10 +153,23 @@ pub fn build_repo_instance(
     cfg: &AppConfig,
     github_api_base: &str,
 ) -> anyhow::Result<ManagedRepoInstance> {
+    build_cancellable(cfg, github_api_base, Arc::default())
+}
+
+/// [`build_repo_instance`] whose clone, fetches and pushes stop once `cancel` is set.
+pub(super) fn build_cancellable(
+    cfg: &AppConfig,
+    github_api_base: &str,
+    cancel: Arc<AtomicBool>,
+) -> anyhow::Result<ManagedRepoInstance> {
     let git = GitEngine::new(
         cfg.storage.root_dir.join("bare.git"),
         cfg.storage.root_dir.join("slots"),
-    );
+    )
+    .with_network_limits(NetworkLimits {
+        timeout: Duration::from_secs(cfg.repo.git_timeout_secs),
+        cancel,
+    });
     git.ensure_bare_repo(&cfg.repo.remote_url)?;
     let forge = build_forge(cfg, &git, github_api_base)?;
     assemble_repo_instance(cfg, git, forge)
@@ -271,5 +349,9 @@ pub(super) fn assemble_repo_instance(
         restart_key: cfg.restart_key(),
         retiring: false,
         orch,
+        fetch: None,
+        retention: RetentionJob::new(cfg),
+        next_retention_at: Instant::now(),
+        retention_task: None,
     })
 }

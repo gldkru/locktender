@@ -109,6 +109,10 @@ impl Default for OpenPrsSection {
     }
 }
 
+fn default_git_timeout_secs() -> u64 {
+    locktender_git::DEFAULT_NETWORK_TIMEOUT.as_secs()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoSection {
     pub forge: String,
@@ -117,6 +121,9 @@ pub struct RepoSection {
     pub target_branch: String,
     pub remote_url: String,
     pub poll_interval_secs: u64,
+    /// Deadline of one `git fetch` / `git push`; the command is killed when it is exceeded.
+    #[serde(default = "default_git_timeout_secs")]
+    pub git_timeout_secs: u64,
     pub gate_context: String,
     /// Optional GitLab REST API v4 base URL for `forge = "gitlab"` (default `"https://gitlab.com/api/v4"`).
     #[serde(default)]
@@ -161,6 +168,27 @@ impl Default for ExternalForgeSection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageSection {
     pub root_dir: PathBuf,
+    /// Days to keep run logs and JUnit reports in `logs/` (`0` = forever).
+    #[serde(default = "default_log_retention_days")]
+    pub log_retention_days: u64,
+    /// Total size of `logs/` above which the oldest files are deleted (`0` = unlimited).
+    #[serde(default = "default_max_logs_gb")]
+    pub max_logs_gb: u64,
+    /// Days to keep audit, resource and flaky event rows in `state.db` (`0` = forever).
+    #[serde(default = "default_telemetry_retention_days")]
+    pub telemetry_retention_days: u64,
+}
+
+fn default_log_retention_days() -> u64 {
+    30
+}
+
+fn default_max_logs_gb() -> u64 {
+    20
+}
+
+fn default_telemetry_retention_days() -> u64 {
+    90
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,6 +374,12 @@ impl AppConfig {
             bail!(
                 "invalid `[repo] forge = {:?}` in {} (expected `\"git\"`, `\"github\"`, `\"gitlab\"`, or `\"external\"`)",
                 parsed.repo.forge,
+                path.display()
+            );
+        }
+        if parsed.repo.git_timeout_secs == 0 {
+            bail!(
+                "`[repo] git_timeout_secs` in {} must be at least 1",
                 path.display()
             );
         }

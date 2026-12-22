@@ -69,8 +69,10 @@ impl Forge for GitBranchForge {
             if let Some(expected) = expected.filter(|e| *e != head_sha) {
                 // The ticket may be newer than the last fetch: look again before rejecting.
                 if !refetched {
-                    self.git
-                        .fetch_origin_for_branch(&self.target_branch, &[])
+                    let (git, target) = (self.git.clone(), self.target_branch.clone());
+                    tokio::task::spawn_blocking(move || git.fetch_origin_for_branch(&target, &[]))
+                        .await
+                        .map_err(|e| AdapterError::Forge(format!("fetch task failed: {e}")))?
                         .map_err(|e| AdapterError::Forge(format!("fetch failed: {e}")))?;
                     refetched = true;
                 }

@@ -396,6 +396,27 @@ impl Forge for GitLabForge {
         }
         let queue_csv = self.cfg.labels.queue_labels().join(",");
         for &mr in prs {
+            // Closing comes first, so a failed call is repeated without duplicating the note.
+            let put_url = self.project_url(&format!("/merge_requests/{mr}"));
+            let close_body = GlUpdateMrLabels {
+                add_labels: None,
+                remove_labels: Some(&queue_csv),
+                state_event: Some("close"),
+            };
+            let resp = self
+                .limiter
+                .send("PUT", &put_url, Replay::Safe, || {
+                    self.client.put(&put_url).json(&close_body)
+                })
+                .await?;
+            if !resp.status().is_success() {
+                let code = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(AdapterError::Forge(format!(
+                    "PUT {put_url} returned {code}: {text}"
+                )));
+            }
+
             let note_url = self.project_url(&format!("/merge_requests/{mr}/notes"));
             let note = format!(
                 "<!-- locktender:landed strategy={} tip={} -->\nLanded onto `{}` via Locktender (`{}` strategy) in `{}`.",
@@ -406,25 +427,15 @@ impl Forge for GitLabForge {
                 landed_tip.as_str()
             );
             let note_body = GlNoteBody { body: &note };
-            let _ = self
+            let noted = self
                 .limiter
                 .send("POST", &note_url, Replay::Never, || {
                     self.client.post(&note_url).json(&note_body)
                 })
                 .await;
-
-            let put_url = self.project_url(&format!("/merge_requests/{mr}"));
-            let close_body = GlUpdateMrLabels {
-                add_labels: None,
-                remove_labels: Some(&queue_csv),
-                state_event: Some("close"),
-            };
-            let _ = self
-                .limiter
-                .send("PUT", &put_url, Replay::Safe, || {
-                    self.client.put(&put_url).json(&close_body)
-                })
-                .await;
+            if let Err(err) = noted {
+                eprintln!("[locktender] landed MR !{mr} is closed, but the note failed: {err}");
+            }
         }
         Ok(())
     }
@@ -615,6 +626,41 @@ mod tests {
         assert!(logged[3].contains("\"remove_labels\":\"mq:p1\""));
         assert!(logged[4].contains("POST /api/v4/projects/corp%2Fmono/merge_requests/42/notes"));
         assert!(logged[4].contains("src/billing.rs"));
+    }
+
+    #[tokio::test]
+    async fn failed_close_of_a_landed_mr_is_reported_and_leaves_no_note() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
+            {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                seen.push(req.lines().next().unwrap_or("").to_owned());
+                let _ = sock
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .await;
+            }
+            seen
+        });
+        let forge = GitLabForge::new(GitLabForgeConfig {
+            api_base: format!("http://{addr}/api/v4"),
+            project_id: "corp/mono".into(),
+            target_branch: "main".into(),
+            token: "glpat-secret".into(),
+            labels: LabelMapping::default(),
+        })
+        .unwrap();
+        let res = forge
+            .finalize_linear_landed_prs(&[42], &CommitSha("tip".into()), MergeStrategy::Squash)
+            .await;
+        assert!(res.is_err());
+        let seen = server.await.unwrap();
+        assert!(seen.iter().all(|r| r.starts_with("PUT ")), "{seen:?}");
     }
 
     #[tokio::test]
