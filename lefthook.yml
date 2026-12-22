@@ -1,0 +1,8 @@
+# Git hooks, enabled once per clone with `lefthook install`.
+pre-commit:
+  commands:
+    fmt:
+      glob: "*.rs"
+      run: cargo fmt --all
+      # Puts the formatted version of the staged files into the commit.
+      stage_fixed: true

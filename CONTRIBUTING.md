@@ -12,6 +12,8 @@ cargo run -p locktender-cli -- sim            # end-to-end queue simulation
 cargo run -p locktender-cli -- sim --scopes   # monorepo scopes demo
 ```
 
+Install [lefthook](https://lefthook.dev) (e.g. `bun add -g lefthook`) and run `lefthook install` once per clone: a pre-commit hook then runs `cargo fmt` on commits with Rust changes.
+
 Tests shell out to `git` and to [Bun](https://bun.sh) (some engine tests run the bundled TypeScript plugins); set `git config --global user.name/user.email` if they are missing. Check plugins with `cd sdk/ts && bun install && bun run typecheck`.
 
 ## Ground rules
