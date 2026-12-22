@@ -8,6 +8,7 @@ name = "your-repo"
 target_branch = "main"
 remote_url = "git@github.com:your-org/your-repo.git"
 poll_interval_secs = 10
+git_timeout_secs = 300 # a `git fetch` / `git push` running longer is killed and retried
 gate_context = "locktender/gate"
 # Optional native GitLab REST API v4 settings (`forge = "gitlab"`, requires `GITLAB_TOKEN` env):
 # gitlab_api_base = "https://gitlab.corp.local/api/v4"
@@ -22,6 +23,10 @@ gate_context = "locktender/gate"
 
 [storage]
 root_dir = "/srv/locktender/your-repo"
+# Checked hourly; 0 disables a limit. Logs of possibly running slots are never deleted.
+log_retention_days = 30       # run logs and JUnit reports in `logs/`
+max_logs_gb = 20              # above this the oldest logs go first
+telemetry_retention_days = 90 # audit, resource and flaky event rows; lifetime counters are kept
 
 [queue]
 max_batch_size = 6

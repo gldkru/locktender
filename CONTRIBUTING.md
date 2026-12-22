@@ -5,14 +5,14 @@ Thanks for helping. Locktender is alpha; issues with a reproduction (config exce
 ## Development
 
 ```bash
-cargo check --workspace --all-targets
+cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p locktender-cli -- sim            # end-to-end queue simulation
 cargo run -p locktender-cli -- sim --scopes   # monorepo scopes demo
 ```
 
-Tests shell out to `git` and to [Bun](https://bun.sh) (some engine tests run the bundled TypeScript plugins); set `git config --global user.name/user.email` if they are missing. Check a plugin with `bun build --target bun plugins/<name>/<file>.ts --outdir /tmp/out`.
+Tests shell out to `git` and to [Bun](https://bun.sh) (some engine tests run the bundled TypeScript plugins); set `git config --global user.name/user.email` if they are missing. Check plugins with `cd sdk/ts && bun install && bun run typecheck`.
 
 ## Ground rules
 
@@ -25,6 +25,6 @@ Tests shell out to `git` and to [Bun](https://bun.sh) (some engine tests run the
 
 ## Pull requests
 
-Keep PRs focused, describe the behavior change and how you verified it. CI runs check, clippy, tests on Linux and macOS, plugin builds and `cargo deny`.
+Keep PRs focused, describe the behavior change and how you verified it. CI runs rustfmt, clippy, tests and the simulator on Linux and macOS, a build with the minimum Rust version, plugin type checks and builds, and `cargo deny`.
 
 By contributing you agree that your contribution is dual-licensed under MIT OR Apache-2.0, as described in the README.

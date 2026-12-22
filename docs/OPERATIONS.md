@@ -132,6 +132,12 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 ```
 
+`systemctl stop` (SIGTERM) cancels the running slots and exits; interrupted batches are requeued at the next start. Keep `TimeoutStopSec` at 15 or more so the daemon can finish a landing in progress.
+
+### Disk usage
+
+Once an hour each project deletes old run logs (`[storage] log_retention_days`, `max_logs_gb`) and telemetry rows in `state.db` (`telemetry_retention_days`). Set a limit to `0` to keep that data. `bare.git` and warm slot caches are not touched.
+
 ### Resource isolation (`systemd --user` + cgroup v2)
 
 On a host shared with other services, run Locktender as a lingering user unit (`loginctl enable-linger <user>` + `~/.config/systemd/user/locktender.service`) and set hard ceilings:

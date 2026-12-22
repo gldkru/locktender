@@ -5,6 +5,13 @@ All notable changes are documented here. The project follows [Semantic Versionin
 ## [Unreleased]
 
 - **`enqueue --head <sha>`** (`forge = "git"`): land exactly the reviewed commit. If the branch points to another commit before landing, the ticket is rejected with `head_moved: …` instead of merging unreviewed work. `status --json` reports the pin as `expected_head`. Without the option a ticket still follows the branch.
+- **Retention:** the daemon now deletes run logs older than 30 days or beyond 20 GB in total, and telemetry rows older than 90 days. Configure with `[storage] log_retention_days`, `max_logs_gb` and `telemetry_retention_days`; `0` keeps everything. Lifetime counters in `status` are unaffected.
+- **Clean stop on SIGTERM:** `systemctl stop` cancels running slots like Ctrl-C does. Before, slots started with `enforce_cgroup = true` kept running after the daemon was gone.
+- **Hanging remotes:** `git fetch` and `git push` are killed after `[repo] git_timeout_secs` (default 300). A slow fetch or first clone of one project no longer stalls the other projects of the daemon, and an interrupted first clone is started over.
+- **`squash` / `rebase` on GitHub and GitLab:** closing a landed PR is retried until it succeeds, also after a daemon restart. Before, one failed API call left the PR open forever.
+- **Scopes:** if the diff of a moved target branch cannot be computed, the batch is re-verified instead of landing as unaffected.
+- **Flaky detection** reads at most 64 MiB of a run log (its beginning and end) and no longer ignores logs containing invalid UTF-8.
+- Release archives carry a build provenance attestation (`gh attestation verify <file> --repo gldkru/locktender`) and are published only after CI passed on the tag.
 
 ## [0.2.0] - 2026-12-21
 

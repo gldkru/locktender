@@ -9,6 +9,7 @@
 pub mod docker_runner;
 pub mod external_ci;
 pub mod local_runner;
+mod log_sink;
 pub mod remote_runner;
 
 use std::future::Future;

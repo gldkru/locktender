@@ -68,7 +68,7 @@ Consequently:
    - **Automatic Sidecar Leak/Under-Accounting Advisor (`external_sidecar_unaccounted`):** Every `resource_samples` row already stores both `peak_rss_mb` (slot process tree) and `host_delta_ram_mb = peak_host_used_ram_mb - baseline_host_used_ram_mb`. When single-slot runs consistently exhibit `P95(host_delta_ram_mb) > P95(peak_rss_mb) + sidecar_ram_mb + 1536 MiB`, `ConfigAdvisor` emits an actionable `[locktender:advisor]` warning recommending the exact `sidecar_ram_gb` value!
 
 ### 3.3 First-Class Containerized Pipeline Backend (`backend = "docker_slots"`)
-When an organization's entire CI toolchain and caches already live inside a Docker/Podman image (`[runner.docker] image = "..."`), `DockerSlotRunner` (`crates/locktender-runner/src/docker_runner.rs`) manages the container lifecycle natively:
+When an organization's entire CI toolchain and caches already live inside a Docker/Podman image (`[runner.docker] image = "..."`), `DockerSlotRunner` (`crates/locktender-runner/src/docker_runner/`) manages the container lifecycle natively:
 - Passes `--cpus=<cores>`, `--memory=<ram>m`, `--shm-size=2g`, `--init`, `--user <uid>:<gid>`, and `-e <VAR>` (inheriting `env_passthrough` values via process environment rather than argv so secrets never appear in `ps`; untrusted runs get only the non-secret `CI`/`TERM`/`LANG`/`LANGUAGE`/`TZ`/`NO_COLOR`/`LC_*` names) directly to `docker run`.
 - Bind-mounts `slots/slot-<id>` at `workdir` (`/workspace`), a fresh `0700` per-run dir `logs/run-slot-<id>-r<run>/` at `/locktender-logs` (`LOCKTENDER_JUNIT_PATH`; the daemon copies a regular-file report of at most 64 MiB into `logs/` with `O_NOFOLLOW`, so the container never writes where daemon logs live), and a persistent per-slot named volume `locktender_cache_<repo>_<trusted|untrusted>_slot_<id>` (by the run's whole-tree trust) at `cache_mount` (`/cache`, exported as `LOCKTENDER_CACHE_DIR`).
 - Samples real container memory inside `dockerd` via `docker stats --no-stream` so Cold/Warm SQLite `P95` calibration sees the container's true RSS, and executes `docker rm -f` on cancellation/timeout so zero detached containers survive preemption.
@@ -81,7 +81,7 @@ When an organization's entire CI toolchain and caches already live inside a Dock
 1. **Unpushed Batch Commits:** Assembled merge/squash chains (`batch.tip_sha`) exist only in the coordinator's `bare.git` until verified; pushing temporary branches (`locktender-tmp/batch-42`) to GitHub/GitLab triggers unwanted platform Actions/webhooks and rate limits.
 2. **Orphan Remote Processes on SSH Drop:** Killing a local `ssh` client PID does **not** send `SIGTERM` to remote `cargo test` / `pytest` / `docker` trees when TCP drops without a PTY (and allocating an SSH PTY corrupts binary stdout/stderr or hangs on stdin).
 
-### 4.2 Architecture (`crates/locktender-runner/src/remote_runner.rs`)
+### 4.2 Architecture (`crates/locktender-runner/src/remote_runner/`)
 `ClusterSlotRunner` wraps `LocalSlotRunner` alongside zero or more remote slot workers configured via `[[runner.remote_slots]]`:
 ```toml
 [[runner.remote_slots]]

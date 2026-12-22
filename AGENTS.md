@@ -5,7 +5,7 @@ Self-hosted Rust merge queue and warm-slot test runner for many parallel coding 
 ## Workflow
 
 1. **Stay in one crate** when possible (`locktender-core`, `-flaky`, `-resources`, `-git`, `-runner`, `-forge`, `-tui`, `-cli`). Cross-crate trait changes need a note in the PR description.
-2. **Verify:** `cargo check --workspace --all-targets && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` green; for queue behavior also `cargo run -p locktender-cli -- sim`.
+2. **Verify:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` green; for queue behavior also `cargo run -p locktender-cli -- sim`.
 3. **User-visible change:** update `CHANGELOG.md`, and `locktender.example.toml` for new options.
 
 ## Core Invariants

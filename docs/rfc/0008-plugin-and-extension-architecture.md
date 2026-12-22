@@ -9,7 +9,7 @@
 
 To evolve Locktender from a single-stack spike into an extensible self-hosted merge-queue platform without sacrificing `< 3s` incremental Rust compile times or crashing on third-party integration bugs:
 
-1. **Agent & Ecosystem Decoupling (`orca`, `agy`, `claude`, `codex`, `Linear`, `Slack`):** Core queue orchestration (`crates/locktender-cli/src/engine.rs`) must not embed tool-specific notification logic. `orca` belongs on a generic, fault-isolated plugin bus where new agent harnesses (`agy`, `claude code`, `codex`) plug in as 25-line scripts without recompiling `locktender`.
+1. **Agent & Ecosystem Decoupling (`orca`, `agy`, `claude`, `codex`, `Linear`, `Slack`):** Core queue orchestration (`crates/locktender-cli/src/engine/`) must not embed tool-specific notification logic. `orca` belongs on a generic, fault-isolated plugin bus where new agent harnesses (`agy`, `claude code`, `codex`) plug in as 25-line scripts without recompiling `locktender`.
 2. **Pluggable CI Orchestrators (`backend = "external_ci"`):** Enterprise environments with existing **Jenkins**, **TeamCity**, **Buildkite**, or **GitLab CI** clusters need `locktender` to drive remote builds via simple lifecycle hooks (`start_cmd`, `poll_cmd`, `cancel_cmd`) + automatic Git staging-ref pushes.
 3. **Pluggable Git Hosting (`forge = "external"`):** Corporate **GitLab Self-Hosted**, **Gitea**, **Bitbucket Server**, or **Gerrit** instances need drop-in `trait Forge` script adapters (`list_prs_cmd`, `set_status_cmd`, `reject_pr_cmd`, `finalize_pr_cmd`) + custom fetch refspecs (`+refs/merge-requests/*/head:refs/remotes/origin/mr/*`).
 4. **Zero-Code Polyglot Quarantine (`locktender defang-check` + Ruby/Custom Parsers):** Any test language (including **Ruby `RSpec`/`Minitest`**, Java, C#, Go, Python) should gain Run-But-Defang quarantine via a single `locktender defang-check` CLI line in `ci.sh` rather than maintaining bespoke quarantine scripts per repo.
@@ -50,7 +50,7 @@ Supported lifecycle events:
 - **Synchronous Policy Gate (`pre_land`, `mode = "policy_gate"`):** Invoked right before `fast_forward_remote`. Reads `{"allow": true|false, "reason": "..."}` from `stdout`. When `allow == false`, `Event::BatchHeldByPolicy` persists the hold in SQLite `QueueState::policy_held_lands` (blocking speculative children from jumping ahead until `pre_land` allows landing or `main` advances).
 
 ### 2.3 Hard Vendor-Neutral Boundary (`orca` Strictly Outside Core)
-- `Orchestrator` (`engine.rs`) talks **exclusively** to `PluginHost` (`crates/locktender-forge/src/plugins.rs`). Zero Orca/Claude/Codex/Agy runtime code lives inside `crates/*`.
+- `Orchestrator` (`crates/locktender-cli/src/engine/`) talks **exclusively** to `PluginHost` (`crates/locktender-forge/src/plugins/host.rs`). Zero Orca/Claude/Codex/Agy runtime code lives inside `crates/*`.
 - Reference plugins live in per-plugin directories [`plugins/<name>/`](../../plugins/README.md) (each with its own `README.md`, enforced by `plugins_follow_per_plugin_directory_and_readme_convention`) as typed TypeScript + Bun executables built on the zero-dependency [`sdk/ts/locktender-plugin.ts`](../../sdk/ts/locktender-plugin.ts) SDK:
   - [`plugins/orca/index.ts`](../../plugins/orca/README.md) — delivers events to `orca orchestration send --body-file -` locally or over SSH (`LOCKTENDER_ORCA_SSH_HOST`) with zero shell `eval`.
   - [`plugins/agent-cli/index.ts`](../../plugins/agent-cli/README.md) — dispatches `agy` / `claude` / `codex` follow-ups.

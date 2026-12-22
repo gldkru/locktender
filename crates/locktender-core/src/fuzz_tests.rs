@@ -1036,7 +1036,7 @@ fn generative_fuzz_500_traces_enforces_tested_tree_safety_and_full_clean_livenes
                 }
                 if burst_only
                     && let Some(end) = outage_end
-                    && now >= end + crate::OUTAGE_BENCH_MAX_SECS + 4 * 60
+                    && now >= end + crate::setup_failure::OUTAGE_BENCH_MAX_SECS + 4 * 60
                 {
                     // Outage benches are finite: even while a policy hold or `main-flake` cooldown
                     // keeps other PRs unschedulable, no PR stays held for setup failures.
