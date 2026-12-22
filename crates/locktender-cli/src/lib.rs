@@ -38,6 +38,15 @@ use sim::{SimParams, run_battle_simulation, run_scoped_monorepo_demo};
 use store::{AuditCounters, SqliteStore, unix_now};
 use telemetry::{StatusJsonPayload, build_active_slots_detail_with_config, build_host_view};
 
+/// `enqueue --head`: an abbreviated SHA could not be compared with the branch head.
+fn parse_full_sha(raw: &str) -> Result<locktender_core::CommitSha, String> {
+    if raw.len() == 40 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(locktender_core::CommitSha(raw.to_owned()))
+    } else {
+        Err("expected a full 40-character lowercase commit SHA".into())
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     version = upgrade::build_version(),
@@ -85,6 +94,10 @@ enum Commands {
         branch: Option<String>,
         #[arg(long)]
         pr: Option<u64>,
+        /// Land only this commit (full SHA, with `--branch`): if the branch points elsewhere
+        /// before it lands, the ticket is rejected with `head_moved`.
+        #[arg(long, value_parser = parse_full_sha, conflicts_with = "pr")]
+        head: Option<locktender_core::CommitSha>,
         #[arg(long, value_enum, default_value_t = CliPriority::P2)]
         priority: CliPriority,
         /// Optional branch author handle/email for human vs. agent conflict routing (`pr.conflict`).
@@ -447,6 +460,7 @@ pub async fn run() -> anyhow::Result<()> {
             repo,
             branch,
             pr,
+            head,
             priority,
             author,
         } => {
@@ -458,7 +472,7 @@ pub async fn run() -> anyhow::Result<()> {
             match (branch, pr) {
                 (Some(br), None) => {
                     let ticket_id =
-                        store.enqueue_branch_with_author(&br, prio, author.as_deref(), now)?;
+                        store.enqueue_branch_at(&br, prio, author.as_deref(), head.as_ref(), now)?;
                     println!(
                         "Enqueued branch `{br}` as ticket #{ticket_id} (priority={prio:?}, author={:?})",
                         author

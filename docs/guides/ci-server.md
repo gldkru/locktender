@@ -153,6 +153,8 @@ locktender enqueue --config ~/.config/locktender/locktender.toml --branch agent/
 locktender dequeue --config ~/.config/locktender/locktender.toml --branch agent/obsolete
 ```
 
+`--head <full sha>` pins the ticket to a reviewed commit: if someone pushes to the branch before it lands, the ticket is rejected with `head_moved` instead of landing the new commits.
+
 `--author` feeds human-vs-agent conflict routing (see [integrations](integrations.md#routing-conflicts-to-humans-or-agents)).
 
 **Agents on other machines.** No local install is needed; call the CI host over ssh. Non-interactive ssh does not load your login profile, so `~/.local/bin` is usually not on `PATH`; use the absolute binary path:

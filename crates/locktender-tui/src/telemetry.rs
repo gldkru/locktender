@@ -18,7 +18,11 @@ pub struct BranchTicket {
     pub branch: String,
     pub priority: Priority,
     pub status: String,
+    /// New target tip once `merged`; otherwise empty.
     pub head_sha: Option<String>,
+    /// The only branch head this ticket may land (`enqueue --head`).
+    #[serde(default)]
+    pub expected_head: Option<String>,
     pub rejection_detail: Option<String>,
     #[serde(default)]
     pub author: Option<String>,

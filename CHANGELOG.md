@@ -2,6 +2,10 @@
 
 All notable changes are documented here. The project follows [Semantic Versioning](https://semver.org/); before 1.0, minor versions may break configuration.
 
+## [Unreleased]
+
+- **`enqueue --head <sha>`** (`forge = "git"`): land exactly the reviewed commit. If the branch points to another commit before landing, the ticket is rejected with `head_moved: …` instead of merging unreviewed work. `status --json` reports the pin as `expected_head`. Without the option a ticket still follows the branch.
+
 ## [0.2.0] - 2026-12-21
 
 Breaking: multi-repository setups move to a host config.

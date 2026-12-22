@@ -50,17 +50,42 @@ impl Forge for GitBranchForge {
         let main_sha = self.fetch_target_head(&self.target_branch).await?;
         let now = unix_now();
         let mut out = Vec::new();
+        let mut refetched = false;
 
         for t in tickets {
             let remote_ref = format!("refs/remotes/origin/{}", t.branch);
-            let Ok(head_sha) = self.git.rev_parse(&remote_ref) else {
+            let Ok(mut head_sha) = self.git.rev_parse(&remote_ref) else {
                 // Branch not pushed to remote yet or deleted; skip until visible on origin.
                 continue;
             };
 
-            if self.git.is_ancestor(&head_sha, &main_sha).unwrap_or(false) {
+            let expected = t.expected_head.map(CommitSha);
+            // A pinned commit that landed is merged, even if the branch has moved on since.
+            let landing = expected.as_ref().unwrap_or(&head_sha);
+            if self.git.is_ancestor(landing, &main_sha).unwrap_or(false) {
                 let _ = store.mark_branches_merged(&[t.id], &main_sha, now);
                 continue;
+            }
+            if let Some(expected) = expected.filter(|e| *e != head_sha) {
+                // The ticket may be newer than the last fetch: look again before rejecting.
+                if !refetched {
+                    self.git
+                        .fetch_origin_for_branch(&self.target_branch, &[])
+                        .map_err(|e| AdapterError::Forge(format!("fetch failed: {e}")))?;
+                    refetched = true;
+                }
+                let Ok(current) = self.git.rev_parse(&remote_ref) else {
+                    continue;
+                };
+                if current != expected {
+                    store
+                        .reject_moved_branch(t.id, &expected, &current, now)
+                        .map_err(|e| {
+                            AdapterError::Forge(format!("reject_moved_branch failed: {e}"))
+                        })?;
+                    continue;
+                }
+                head_sha = current;
             }
 
             let author = t
@@ -213,5 +238,118 @@ impl Forge for RuntimeForge {
             Self::GitLab(f) => f.notify_open_pr_conflict(pr, markdown_comment).await,
             Self::External(f) => f.notify_open_pr_conflict(pr, markdown_comment).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::SqliteStore;
+    use crate::test_support::{origin_with_branch, run_git};
+    use locktender_core::Priority;
+    use tempfile::TempDir;
+
+    struct Fixture {
+        tmp: TempDir,
+        forge: GitBranchForge,
+        store: SqliteStore,
+        approved: CommitSha,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let tmp = TempDir::new().unwrap();
+            let (origin, approved) = origin_with_branch(tmp.path(), "app");
+            let git = GitEngine::new(tmp.path().join("bare.git"), tmp.path().join("slots"));
+            git.ensure_bare_repo(origin.to_str().unwrap()).unwrap();
+            git.fetch_origin().unwrap();
+            let db = tmp.path().join("state.db");
+            let store = SqliteStore::open(&db).unwrap();
+            let forge = GitBranchForge::new(git, db, "main".into());
+            Self {
+                tmp,
+                forge,
+                store,
+                approved,
+            }
+        }
+
+        fn enqueue(&self, head: Option<&CommitSha>, now: u64) {
+            self.store
+                .enqueue_branch_at("feat/one", Priority::P2, None, head, now)
+                .unwrap();
+        }
+
+        fn work(&self, args: &[&str]) -> String {
+            run_git(&self.tmp.path().join("work-app"), args)
+        }
+
+        /// Pushes one more commit to `feat/one`; the queue has not fetched it yet.
+        fn push_more(&self) -> CommitSha {
+            self.work(&["commit", "--allow-empty", "-m", "more"]);
+            self.work(&["push", "origin", "feat/one"]);
+            CommitSha(self.work(&["rev-parse", "HEAD"]))
+        }
+
+        fn ticket(&self) -> (String, Option<String>) {
+            let t = self.store.list_branch_tickets(None, 1).unwrap().remove(0);
+            (t.status, t.rejection_detail)
+        }
+
+        async fn heads(&self) -> Vec<CommitSha> {
+            let prs = self.forge.list_queued_prs().await.unwrap();
+            prs.into_iter().map(|p| p.head_sha).collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pinned_ticket_never_offers_another_head() {
+        let f = Fixture::new();
+        f.enqueue(Some(&f.approved), 1);
+        assert_eq!(f.heads().await, std::slice::from_ref(&f.approved));
+
+        let moved = f.push_more();
+        f.forge.git.fetch_origin().unwrap();
+        // Changing the priority must not drop the pin.
+        f.enqueue(None, 2);
+        assert_eq!(f.heads().await, []);
+        let detail = format!(
+            "head_moved: enqueued at {}, branch is at {}",
+            f.approved.as_str(),
+            moved.as_str()
+        );
+        assert_eq!(f.ticket(), ("rejected".into(), Some(detail)));
+
+        f.enqueue(Some(&moved), 3);
+        assert_eq!(f.heads().await, [moved]);
+    }
+
+    #[tokio::test]
+    async fn a_head_pushed_after_the_last_fetch_is_not_rejected() {
+        let f = Fixture::new();
+        let fresh = f.push_more();
+        f.enqueue(Some(&fresh), 1);
+        assert_eq!(f.heads().await, [fresh]);
+        assert_eq!(f.ticket().0, "queued");
+    }
+
+    #[tokio::test]
+    async fn a_landed_pin_is_merged_even_if_the_branch_moved_on() {
+        let f = Fixture::new();
+        f.enqueue(Some(&f.approved), 1);
+        f.work(&["push", "origin", &format!("{}:main", f.approved.as_str())]);
+        f.push_more();
+        f.forge.git.fetch_origin().unwrap();
+        assert_eq!(f.heads().await, []);
+        assert_eq!(f.ticket().0, "merged");
+    }
+
+    #[tokio::test]
+    async fn a_ticket_without_a_head_follows_the_branch() {
+        let f = Fixture::new();
+        f.enqueue(None, 1);
+        let moved = f.push_more();
+        f.forge.git.fetch_origin().unwrap();
+        assert_eq!(f.heads().await, [moved]);
     }
 }
