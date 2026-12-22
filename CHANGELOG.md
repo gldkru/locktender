@@ -4,6 +4,10 @@ All notable changes are documented here. The project follows [Semantic Versionin
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+Before upgrading: old run logs and telemetry are now deleted by default, see **Retention**.
+
 - **`enqueue --head <sha>`** (`forge = "git"`): land exactly the reviewed commit. If the branch points to another commit before landing, the ticket is rejected with `head_moved: …` instead of merging unreviewed work. `status --json` reports the pin as `expected_head`. Without the option a ticket still follows the branch.
 - **Retention:** the daemon now deletes run logs older than 30 days or beyond 20 GB in total, and telemetry rows older than 90 days. Configure with `[storage] log_retention_days`, `max_logs_gb` and `telemetry_retention_days`; `0` keeps everything. Lifetime counters in `status` are unaffected.
 - **Clean stop on SIGTERM:** `systemctl stop` cancels running slots like Ctrl-C does. Before, slots started with `enforce_cgroup = true` kept running after the daemon was gone.
