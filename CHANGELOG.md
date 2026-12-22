@@ -4,6 +4,8 @@ All notable changes are documented here. The project follows [Semantic Versionin
 
 ## [Unreleased]
 
+- **Host config:** a new or edited project file whose `root_dir` or slots collide with a running project no longer takes that project offline when its file name sorts first ([#4](https://github.com/gldkru/locktender/issues/4)).
+
 ## [0.3.0] - 2026-12-22
 
 Before upgrading: old run logs and telemetry are now deleted by default, see **Retention**.

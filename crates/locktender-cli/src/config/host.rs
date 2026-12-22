@@ -140,75 +140,139 @@ impl DaemonConfig {
     }
 }
 
-/// Live project set of a daemon. A project file that turns invalid keeps its last valid
-/// config, so a bad edit never stops a running project; the error is reported until fixed.
+/// Live project set of a daemon. A bad edit never stops a running project: if its file turns
+/// invalid or claims what another project holds, the project keeps its last valid config; the
+/// error is reported until fixed.
 #[derive(Debug, Default)]
 pub struct ProjectSet {
-    last_good: BTreeMap<PathBuf, AppConfig>,
+    /// Result of the last refresh by project file, with pairwise disjoint claims.
+    accepted: BTreeMap<PathBuf, AppConfig>,
+}
+
+struct Candidate {
+    file: PathBuf,
+    cfg: AppConfig,
+    /// Set from the start for projects of the last refresh.
+    accepted: bool,
+    /// Config of the last refresh, if the file now claims another `root_dir` or other slots.
+    previous: Option<AppConfig>,
 }
 
 impl ProjectSet {
     pub fn refresh(&mut self, root: &DaemonConfig) -> LoadedProjects {
         let mut errors = Vec::new();
         let mut candidates = Vec::new();
-        let mut next_good = BTreeMap::new();
         for file in root.project_files() {
             let loaded = match root {
                 DaemonConfig::Single { .. } => AppConfig::from_file(&file),
                 DaemonConfig::Host { .. } => AppConfig::from_project_file(&file),
             };
-            match loaded {
-                Ok(cfg) => {
-                    next_good.insert(file.clone(), cfg.clone());
-                    candidates.push((file, cfg));
+            // `remove`: a file listed twice is the running project only once.
+            let last = self.accepted.remove(&file);
+            let accepted = last.is_some();
+            let (cfg, previous) = match (loaded, last) {
+                (Ok(cfg), last) => {
+                    let previous = last.filter(|last| {
+                        last.storage.root_dir != cfg.storage.root_dir
+                            || last.claimed_slots() != cfg.claimed_slots()
+                    });
+                    (cfg, previous)
                 }
-                Err(err) => {
-                    let kept = self.last_good.get(&file).cloned();
+                (Err(err), Some(last)) => {
                     errors.push(ProjectError {
                         path: file.clone(),
-                        error: match kept {
-                            Some(_) => format!("{err:#} (keeping its last valid config)"),
-                            None => format!("{err:#}"),
-                        },
+                        error: format!("{err:#} (keeping its last valid config)"),
                     });
-                    if let Some(cfg) = kept {
-                        next_good.insert(file.clone(), cfg.clone());
-                        candidates.push((file, cfg));
-                    }
+                    (last, None)
                 }
+                (Err(err), None) => {
+                    errors.push(ProjectError {
+                        path: file,
+                        error: format!("{err:#}"),
+                    });
+                    continue;
+                }
+            };
+            candidates.push(Candidate {
+                file,
+                cfg,
+                accepted,
+                previous,
+            });
+        }
+
+        while revert_colliding_edit(&mut candidates, &mut errors) {}
+        // New projects take what is left, earlier files first.
+        for i in 0..candidates.len() {
+            if candidates[i].accepted {
+                continue;
+            }
+            let clash = candidates
+                .iter()
+                .filter(|c| c.accepted)
+                .find_map(|c| collision(&c.cfg, &candidates[i].cfg));
+            match clash {
+                Some(error) => errors.push(ProjectError {
+                    path: candidates[i].file.clone(),
+                    error,
+                }),
+                None => candidates[i].accepted = true,
             }
         }
-        self.last_good = next_good;
 
-        // Earlier files win `root_dir` and slot collisions.
-        let mut projects: Vec<AppConfig> = Vec::new();
-        for (file, cfg) in candidates {
-            let clash = projects.iter().find_map(|prev| {
-                if prev.storage.root_dir == cfg.storage.root_dir {
-                    return Some(format!(
-                        "`root_dir = {}` is already used by `{}`",
-                        cfg.storage.root_dir.display(),
-                        prev.slug()
-                    ));
-                }
-                let theirs = prev.claimed_slots();
-                cfg.claimed_slots()
-                    .into_iter()
-                    .find(|s| theirs.contains(s))
-                    .map(|s| {
-                        format!(
-                            "`LOCKTENDER_SLOT_ID = {s}` is already claimed by `{}` (including elastic `max_batch_slots`; give projects disjoint ranges such as `[0, 1]` and `[10, 11]`)",
-                            prev.slug()
-                        )
-                    })
-            });
-            match clash {
-                Some(error) => errors.push(ProjectError { path: file, error }),
-                None => projects.push(cfg),
-            }
+        let mut projects = Vec::new();
+        for c in candidates.into_iter().filter(|c| c.accepted) {
+            projects.push(c.cfg.clone());
+            self.accepted.insert(c.file, c.cfg);
         }
         LoadedProjects { projects, errors }
     }
+}
+
+/// Puts one running project whose edit collides with another running project back on its
+/// previous config; `false` once there is none. A revert may expose the next collision, and
+/// since the previous configs are disjoint, one side of every collision is an edit.
+fn revert_colliding_edit(candidates: &mut [Candidate], errors: &mut Vec<ProjectError>) -> bool {
+    for i in 0..candidates.len() {
+        if !candidates[i].accepted || candidates[i].previous.is_none() {
+            continue;
+        }
+        let clash = candidates.iter().enumerate().find_map(|(j, other)| {
+            // Of two colliding edits the earlier file wins.
+            let yields = other.previous.is_none() || j < i;
+            (j != i && other.accepted && yields)
+                .then(|| collision(&other.cfg, &candidates[i].cfg))
+                .flatten()
+        });
+        if let Some(error) = clash
+            && let Some(previous) = candidates[i].previous.take()
+        {
+            candidates[i].cfg = previous;
+            errors.push(ProjectError {
+                path: candidates[i].file.clone(),
+                error: format!("{error} (keeping its last valid config)"),
+            });
+            return true;
+        }
+    }
+    false
+}
+
+/// Why `cfg` cannot run next to `holder`.
+fn collision(holder: &AppConfig, cfg: &AppConfig) -> Option<String> {
+    if holder.storage.root_dir == cfg.storage.root_dir {
+        return Some(format!(
+            "`root_dir = {}` is already used by `{}`",
+            cfg.storage.root_dir.display(),
+            holder.slug()
+        ));
+    }
+    let held = holder.claimed_slots();
+    let slot = cfg.claimed_slots().into_iter().find(|s| held.contains(s))?;
+    Some(format!(
+        "`LOCKTENDER_SLOT_ID = {slot}` is already claimed by `{}` (including elastic `max_batch_slots`; give projects disjoint ranges such as `[0, 1]` and `[10, 11]`)",
+        holder.slug()
+    ))
 }
 
 /// Resolves the project a CLI command acts on: the single project of a `[repo]` config, or the
@@ -315,6 +379,96 @@ mod tests {
         );
         assert!(errors[1].contains("c-gamma.toml") && errors[1].contains("`webhooks`"));
         assert!(errors[2].contains("b-beta.toml") && errors[2].contains("LOCKTENDER_SLOT_ID = 1"));
+    }
+
+    /// Writes project files (name, slot; also claims slot + 1) and refreshes the set.
+    fn refresh_with(
+        set: &mut ProjectSet,
+        tmp: &Path,
+        files: &[(&str, u32)],
+    ) -> (Vec<(String, u32)>, Vec<String>) {
+        let (host, dir) = host_with_projects_dir(tmp);
+        for (name, slot) in files {
+            let toml = project_toml(name, &tmp.join("o.git"), &tmp.join(name), *slot, "true");
+            std::fs::write(dir.join(format!("{name}.toml")), toml).unwrap();
+        }
+        let loaded = set.refresh(&DaemonConfig::load(&host).unwrap());
+        let projects = loaded
+            .projects
+            .iter()
+            .map(|c| (c.repo.name.clone(), c.runner.batch_slots[0]))
+            .collect();
+        let errors = loaded.errors.iter().map(ToString::to_string).collect();
+        (projects, errors)
+    }
+
+    fn set_of(projects: &[(&str, u32)]) -> Vec<(String, u32)> {
+        projects.iter().map(|(n, s)| ((*n).into(), *s)).collect()
+    }
+
+    #[test]
+    fn colliding_newcomer_that_sorts_first_waits_for_the_running_project() {
+        let tmp = TempDir::new().unwrap();
+        let mut set = ProjectSet::default();
+        refresh_with(&mut set, tmp.path(), &[("specforge", 0)]);
+
+        // Refreshing again must not promote the rejected file.
+        for _ in 0..2 {
+            let (projects, errors) = refresh_with(&mut set, tmp.path(), &[("orchestra", 1)]);
+            assert_eq!(projects, set_of(&[("specforge", 0)]));
+            assert_eq!(errors.len(), 1, "{errors:#?}");
+            assert!(errors[0].contains("orchestra.toml") && errors[0].contains("corp/specforge"));
+        }
+
+        std::fs::remove_file(tmp.path().join("projects/specforge.toml")).unwrap();
+        let (projects, errors) = refresh_with(&mut set, tmp.path(), &[]);
+        assert_eq!(projects, set_of(&[("orchestra", 1)]));
+        assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    #[test]
+    fn colliding_edits_of_running_projects_are_reverted() {
+        let tmp = TempDir::new().unwrap();
+        let mut set = ProjectSet::default();
+        let running = [("a", 0), ("b", 10), ("c", 20)];
+        refresh_with(&mut set, tmp.path(), &running);
+
+        // `a` edits itself onto `b`, which sorts later and did not change.
+        let (projects, errors) = refresh_with(&mut set, tmp.path(), &[("a", 10)]);
+        assert_eq!(projects, set_of(&running));
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("a.toml") && errors[0].contains("keeping its last valid"));
+
+        // `b` moves onto `c` and has to stay, so `a` cannot have the slots of `b` either.
+        let (projects, errors) = refresh_with(&mut set, tmp.path(), &[("b", 20)]);
+        assert_eq!(projects, set_of(&running));
+        assert_eq!(errors.len(), 2, "{errors:#?}");
+
+        // Edits that fit together apply together: a rotation.
+        let rotated = [("a", 10), ("b", 20), ("c", 0)];
+        let (projects, errors) = refresh_with(&mut set, tmp.path(), &rotated);
+        assert_eq!(projects, set_of(&rotated));
+        assert!(errors.is_empty(), "{errors:#?}");
+
+        // Two edits onto the same free slots: the earlier file gets them.
+        let (projects, errors) = refresh_with(&mut set, tmp.path(), &[("a", 30), ("b", 30)]);
+        assert_eq!(projects, set_of(&[("a", 30), ("b", 20), ("c", 0)]));
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+    }
+
+    #[test]
+    fn project_file_listed_twice_runs_once() {
+        let tmp = TempDir::new().unwrap();
+        let mut set = ProjectSet::default();
+        refresh_with(&mut set, tmp.path(), &[("a", 0)]);
+        let host = tmp.path().join("host.toml");
+        std::fs::write(
+            &host,
+            "include_configs = [\"projects\", \"projects/a.toml\"]\n",
+        )
+        .unwrap();
+        let loaded = set.refresh(&DaemonConfig::load(&host).unwrap());
+        assert_eq!((loaded.projects.len(), loaded.errors.len()), (1, 1));
     }
 
     #[test]

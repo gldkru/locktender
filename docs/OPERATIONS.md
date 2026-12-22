@@ -175,6 +175,7 @@ enabled = false
   - **changed file**: queue, flaky, resource, telemetry and plugin settings apply at once; a change to `[repo]`, `[storage]` or `[runner]` (other than `[runner.resources]` tuning) drains that project and rebuilds it.
 - A project waits while another one, running or draining, still holds its `root_dir` or slot IDs.
 - Errors stay per project: a broken or colliding file is logged and skipped, a running project keeps its last valid config, the other projects are unaffected. `check-config` lists every error and exits non-zero, so an in-place upgrade also waits until the file is fixed.
+- When projects collide on `root_dir` or slot IDs, the running one wins, whatever the file names. At daemon start nothing runs yet, so the earlier file wins: fix collisions before a restart. CLI commands resolve collisions by file order too.
 - `[webhooks] bind` and `enabled` take effect on restart; `debounce_ms` applies live.
 - CPU and RAM are shared: admission of each project counts the slots the others are running, an idle project's capacity is borrowed by busy ones, waiting queues are served P0 first, then round-robin.
 
