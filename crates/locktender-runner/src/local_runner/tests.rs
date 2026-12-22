@@ -280,15 +280,10 @@ async fn unresolved_scope_dir_falls_back_to_systemctl_kill_by_unit() {
     let tmp = TempDir::new().unwrap();
     let args_log = tmp.path().join("systemctl.args");
     let fake = tmp.path().join("fake-systemctl.sh");
-    std::fs::write(
+    crate::test_support::write_script(
         &fake,
-        format!("#!/bin/sh\necho \"$*\" > '{}'\n", args_log.display()),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+        &format!("#!/bin/sh\necho \"$*\" > '{}'\n", args_log.display()),
+    );
     kill_slot_scope(
         None,
         Some("locktender-slot-0-b1-t0-42.scope"),
@@ -451,7 +446,15 @@ async fn runs_slot_with_env_and_kills_entire_process_group_on_cancel() {
         .trim()
         .parse()
         .unwrap();
-    let bg_alive = unsafe { libc::kill(bg_pid, 0) == 0 };
+    // Already killed, but visible as a zombie until init reaps it.
+    let mut bg_alive = true;
+    for _ in 0..30 {
+        bg_alive = unsafe { libc::kill(bg_pid, 0) == 0 };
+        if !bg_alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(
         !bg_alive,
         "lingering background daemon must be killed immediately when leader exits"

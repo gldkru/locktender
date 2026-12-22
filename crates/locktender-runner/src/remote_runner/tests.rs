@@ -271,8 +271,26 @@ async fn remote_failing_command_leaves_no_pgid_file_and_control_shell_times_out(
     assert!(leaked.is_empty(), "pgid files leaked: {leaked:?}");
 
     let started = Instant::now();
-    let res = run_remote_shell_bounded("local", "sleep 30\n", Duration::from_millis(300)).await;
+    let pid_file = h.worker_root().join("control-child.pid");
+    let script = format!("sleep 30 & echo $! > '{}'; wait\n", pid_file.display());
+    let res = run_remote_shell_bounded("local", &script, Duration::from_millis(300)).await;
     assert!(res.is_err());
+    let child = std::fs::read_to_string(&pid_file).unwrap();
+    let alive = || {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", child.trim()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        !stat.is_empty() && !stat.starts_with('Z')
+    };
+    while alive() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "control shell left its child running"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "{:?}",

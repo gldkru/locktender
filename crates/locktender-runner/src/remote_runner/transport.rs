@@ -9,6 +9,7 @@ use tokio::process::Command;
 use super::RemoteSlotNodeConfig;
 use super::script::cleanup_script;
 use crate::AdapterError;
+use crate::process_group::GroupKillGuard;
 
 /// Upper bound for one short control script (`init`, cleanup, JUnit fetch) on a worker: a hung
 /// `ssh` must never stall the slot's task.
@@ -18,7 +19,8 @@ pub(super) async fn run_remote_shell(ssh_host: &str, script: &str) -> Result<Str
     run_remote_shell_bounded(ssh_host, script, REMOTE_SHELL_TIMEOUT).await
 }
 
-/// Runs `script` on `ssh_host`, killing the transport if it has not finished within `timeout`.
+/// Runs `script` on `ssh_host`, killing the transport and its local children if it has not
+/// finished within `timeout`.
 pub(super) async fn run_remote_shell_bounded(
     ssh_host: &str,
     script: &str,
@@ -54,10 +56,13 @@ async fn run_remote_shell_unbounded(ssh_host: &str, script: &str) -> Result<Stri
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let mut child = cmd.spawn().map_err(|e| {
         AdapterError::Runner(format!("remote shell spawn failed ({ssh_host}): {e}"))
     })?;
+    let group = GroupKillGuard::new(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(script.as_bytes())
@@ -68,6 +73,7 @@ async fn run_remote_shell_unbounded(ssh_host: &str, script: &str) -> Result<Stri
         .wait_with_output()
         .await
         .map_err(|e| AdapterError::Runner(format!("remote shell wait failed: {e}")))?;
+    group.disarm();
     if !out.status.success() {
         return Err(AdapterError::Runner(format!(
             "remote command on `{ssh_host}` exited {:?}: {}",

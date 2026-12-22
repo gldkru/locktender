@@ -10,7 +10,10 @@ pub mod docker_runner;
 pub mod external_ci;
 pub mod local_runner;
 mod log_sink;
+mod process_group;
 pub mod remote_runner;
+#[cfg(test)]
+mod test_support;
 
 use std::future::Future;
 use std::io::Read;

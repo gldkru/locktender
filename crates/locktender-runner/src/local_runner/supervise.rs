@@ -20,6 +20,8 @@ use tokio::task::JoinHandle;
 use super::{HostProbe, SlotEntry};
 use crate::SlotRunMetrics;
 use crate::log_sink::{LiveLogSink, pump_stream_to_sink};
+#[cfg(unix)]
+use crate::process_group::signal_process_group;
 
 const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -43,20 +45,6 @@ pub(super) async fn kill_slot_scope(
         let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
     }
 }
-
-#[cfg(unix)]
-pub(super) fn signal_process_group(pgid: u32, signal: libc::c_int) {
-    if pgid > 1 {
-        // SAFETY: Sending a signal to negative `pgid` targets the POSIX process group
-        // created via `Command::process_group(0)` where `pgid == child_pid`.
-        unsafe {
-            let _ = libc::kill(-(pgid as libc::pid_t), signal);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-pub(super) fn signal_process_group(_pgid: u32, _signal: i32) {}
 
 enum Outcome {
     Exited(std::io::Result<std::process::ExitStatus>),

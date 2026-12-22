@@ -59,9 +59,9 @@ fn write_fake_docker(tmp: &TempDir, stats_body: &str) -> FakeDocker {
     let rm_log = tmp.path().join("docker_rm.log");
     let run_log = tmp.path().join("docker_run.log");
     let fake_docker = tmp.path().join("fake-docker.sh");
-    std::fs::write(
+    crate::test_support::write_script(
         &fake_docker,
-        format!(
+        &format!(
             "#!/bin/sh\nset -eu\n\
                  SUB=\"$1\"; shift\n\
                  if [ \"$SUB\" = \"ps\" ]; then\n\
@@ -112,15 +112,7 @@ fn write_fake_docker(tmp: &TempDir, stats_body: &str) -> FakeDocker {
             rm_log.display(),
             run_log.display()
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&fake_docker).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_docker, perms).unwrap();
-    }
+    );
     FakeDocker {
         bin: fake_docker,
         run_log,
@@ -142,7 +134,8 @@ fn runner_cfg(fake: &FakeDocker, logs_dir: PathBuf, full_cmd: &str) -> DockerSlo
         env_passthrough: vec![],
         logs_dir,
         full_cmd: full_cmd.into(),
-        fast_cmd: "sleep 30".into(),
+        // `exec`: the fake client is the "container", so killing it must leave nothing behind.
+        fast_cmd: "exec sleep 30".into(),
         timeout: Duration::from_secs(10),
         preserve_caches: vec![],
     }

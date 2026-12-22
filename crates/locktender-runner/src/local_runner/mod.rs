@@ -24,9 +24,9 @@ use crate::{AdapterError, CiBackend, SlotPollOutcome, SlotRunMetrics, SlotRunSpe
 pub use locktender_resources::host_probe::systemd_user_scope_available;
 use locktender_resources::host_probe::{HostSnapshot, sample_admission_host_snapshot};
 
-use command::{RunContext, build_command, configure_command, scope_unit_name};
 #[cfg(unix)]
-use supervise::signal_process_group;
+use crate::process_group::signal_process_group;
+use command::{RunContext, build_command, configure_command, scope_unit_name};
 use supervise::{SlotSupervisor, kill_slot_scope};
 
 #[derive(Debug, Clone)]
