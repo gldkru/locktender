@@ -79,6 +79,23 @@ impl CiBackend for LocalSlotBackend {
         }
     }
 
+    fn attached_runs(&self) -> Vec<SlotRunSpec> {
+        match self {
+            Self::Host(r) => r.attached_runs(),
+            Self::Docker(_) | Self::External(_) => Vec::new(),
+        }
+    }
+
+    fn drop_attached_run(&self, slot: SlotId) {
+        if let Self::Host(r) = self {
+            r.drop_attached_run(slot);
+        }
+    }
+
+    fn outlives_daemon(&self, slot: SlotId) -> bool {
+        matches!(self, Self::Host(r) if r.outlives_daemon(slot))
+    }
+
     fn slot_start_avail_ram_mb(&self, slot: SlotId) -> Option<u64> {
         match self {
             Self::Host(r) => r.slot_start_avail_ram_mb(slot),

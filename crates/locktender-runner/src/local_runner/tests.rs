@@ -1,5 +1,7 @@
 use super::*;
+use crate::SlotRunMetrics;
 use locktender_core::CommitSha;
+use std::time::Instant;
 use tempfile::TempDir;
 
 fn init_repo(tmp: &TempDir) -> (GitEngine, CommitSha) {

@@ -1,11 +1,13 @@
 //! One repository queue inside the broker: forge, runner and orchestrator wiring, sync backoff.
 
-use std::path::PathBuf;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use locktender_core::BatchRun;
 use locktender_forge::external_forge::{ExternalForge, ExternalForgeConfig};
 use locktender_forge::github::{GitHubForge, GitHubForgeConfig};
 use locktender_forge::gitlab::{GitLabForge, GitLabForgeConfig};
@@ -15,8 +17,11 @@ use locktender_runner::docker_runner::{
     DockerSlotRunner, DockerSlotRunnerConfig, LocalSlotBackend,
 };
 use locktender_runner::external_ci::{ExternalCiBackend, ExternalCiConfig};
-use locktender_runner::local_runner::{LocalSlotRunner, LocalSlotRunnerConfig};
+use locktender_runner::local_runner::{
+    DAEMON_LOCK_FILE, DetachedConfig, LocalSlotRunner, LocalSlotRunnerConfig, stop_detached_runs,
+};
 use locktender_runner::remote_runner::{ClusterSlotRunner, RemoteRunnerSharedConfig};
+use locktender_runner::{CiBackend, SlotRunSpec};
 
 use crate::config::AppConfig;
 use crate::engine::Orchestrator;
@@ -61,6 +66,8 @@ pub struct ManagedRepoInstance {
     retention: RetentionJob,
     next_retention_at: Instant,
     retention_task: Option<tokio::task::JoinHandle<()>>,
+    /// Held while this process owns `root_dir`.
+    _root_lock: Option<File>,
 }
 
 impl ManagedRepoInstance {
@@ -152,30 +159,74 @@ impl ManagedRepoInstance {
     }
 }
 
+/// What the daemon shares with every instance it builds.
+#[derive(Debug, Clone, Default)]
+pub(super) struct BuildContext {
+    pub(super) github_api_base: String,
+    /// Stops clones, fetches and pushes once set.
+    pub(super) cancel: Arc<AtomicBool>,
+    /// Binary for slot supervisors; without it, runs end with this process.
+    pub(super) supervisor_exe: Option<PathBuf>,
+}
+
 pub fn build_repo_instance(
     cfg: &AppConfig,
     github_api_base: &str,
 ) -> anyhow::Result<ManagedRepoInstance> {
-    build_cancellable(cfg, github_api_base, Arc::default())
+    build_with(
+        cfg,
+        &BuildContext {
+            github_api_base: github_api_base.to_owned(),
+            ..BuildContext::default()
+        },
+    )
 }
 
-/// [`build_repo_instance`] whose clone, fetches and pushes stop once `cancel` is set.
-pub(super) fn build_cancellable(
+/// Claims `root_dir` for this process, so that no other daemon attaches to its runs. A slot
+/// supervisor holds the lock for an instant when it looks for a daemon, hence the retries.
+fn lock_root_dir(root_dir: &Path) -> anyhow::Result<File> {
+    std::fs::create_dir_all(root_dir)?;
+    let path = root_dir.join(DAEMON_LOCK_FILE);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    for _ in 0..20 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+            Err(TryLockError::Error(err)) => {
+                return Err(err).with_context(|| format!("cannot lock {}", path.display()));
+            }
+        }
+    }
+    bail!("another daemon is using {}", root_dir.display())
+}
+
+pub(super) fn build_with(
     cfg: &AppConfig,
-    github_api_base: &str,
-    cancel: Arc<AtomicBool>,
+    ctx: &BuildContext,
 ) -> anyhow::Result<ManagedRepoInstance> {
+    let root_lock = ctx
+        .supervisor_exe
+        .is_some()
+        .then(|| lock_root_dir(&cfg.storage.root_dir))
+        .transpose()?;
     let git = GitEngine::new(
         cfg.storage.root_dir.join("bare.git"),
         cfg.storage.root_dir.join("slots"),
     )
     .with_network_limits(NetworkLimits {
         timeout: Duration::from_secs(cfg.repo.git_timeout_secs),
-        cancel,
+        cancel: Arc::clone(&ctx.cancel),
     });
     git.ensure_bare_repo(&cfg.repo.remote_url)?;
-    let forge = build_forge(cfg, &git, github_api_base)?;
-    assemble_repo_instance(cfg, git, forge)
+    let forge = build_forge(cfg, &git, &ctx.github_api_base)?;
+    let mut inst = assemble_repo_instance(cfg, git, forge, ctx.supervisor_exe.as_deref())?;
+    inst._root_lock = root_lock;
+    Ok(inst)
 }
 
 fn build_forge(
@@ -250,6 +301,7 @@ pub(super) fn assemble_repo_instance(
     cfg: &AppConfig,
     git: GitEngine,
     forge: RuntimeForge,
+    supervisor_exe: Option<&Path>,
 ) -> anyhow::Result<ManagedRepoInstance> {
     let db_path = cfg.storage.root_dir.join("state.db");
     let is_git_forge = matches!(forge, RuntimeForge::Git(_));
@@ -262,6 +314,11 @@ pub(super) fn assemble_repo_instance(
 
     let logs_dir = cfg.storage.root_dir.join("logs");
     let slot_timeout = Duration::from_secs(cfg.runner.timeout_mins.max(1) * 60);
+    let runs_dir = cfg.storage.root_dir.join("runs");
+    if supervisor_exe.is_some() && cfg.runner.backend != "local_slots" {
+        // Left by a daemon that ran this project with `local_slots`.
+        stop_detached_runs(&runs_dir);
+    }
     let local_ci = match cfg.runner.backend.as_str() {
         "docker_slots" => LocalSlotBackend::Docker(DockerSlotRunner::new(
             git.clone(),
@@ -298,17 +355,26 @@ pub(super) fn assemble_repo_instance(
                 run_timeout: slot_timeout,
             },
         )),
-        _ => LocalSlotBackend::Host(LocalSlotRunner::new(
-            git.clone(),
-            LocalSlotRunnerConfig {
-                logs_dir: logs_dir.clone(),
-                full_cmd: cfg.runner.full_cmd.clone(),
-                fast_cmd: cfg.runner.fast_cmd.clone(),
-                timeout: slot_timeout,
-                preserve_caches: cfg.runner.preserve_caches.clone(),
-                enforce_cgroup: cfg.runner.resources.enforce_cgroup,
-            },
-        )),
+        _ => {
+            let runner = LocalSlotRunner::new(
+                git.clone(),
+                LocalSlotRunnerConfig {
+                    logs_dir: logs_dir.clone(),
+                    full_cmd: cfg.runner.full_cmd.clone(),
+                    fast_cmd: cfg.runner.fast_cmd.clone(),
+                    timeout: slot_timeout,
+                    preserve_caches: cfg.runner.preserve_caches.clone(),
+                    enforce_cgroup: cfg.runner.resources.enforce_cgroup,
+                },
+            );
+            LocalSlotBackend::Host(match supervisor_exe {
+                Some(exe) => runner.with_supervisors(DetachedConfig {
+                    supervisor_exe: exe.to_path_buf(),
+                    runs_dir,
+                }),
+                None => runner,
+            })
+        }
     };
 
     let ci = ClusterSlotRunner::new(
@@ -329,7 +395,31 @@ pub(super) fn assemble_repo_instance(
     );
 
     let store = SqliteStore::open(&db_path)?;
-    let restored = store.load_for_daemon_boot()?;
+    let attached = ci.attached_runs();
+    let slots = cfg.claimed_slots();
+    let continues = |b: &BatchRun, run: &SlotRunSpec| {
+        run.slot == b.slot
+            && run.batch_id == b.id
+            && run.commit_sha == b.tip_sha
+            && run.attempt == b.retries_used
+            && !b.completed_waiting_for_parent
+    };
+    let restored = store.load_for_daemon_boot(|b| {
+        slots.contains(&b.slot)
+            && ci.outlives_daemon(b.slot)
+            && attached.iter().any(|run| continues(b, run))
+    })?;
+    for run in &attached {
+        let batch = restored.active_batches.get(&run.slot);
+        if batch.is_some_and(|b| continues(b, run)) {
+            println!(
+                "[locktender:{slug}] continuing batch #{} on slot-{}",
+                run.batch_id, run.slot
+            );
+        } else {
+            ci.drop_attached_run(run.slot);
+        }
+    }
     let settings = cfg.to_engine_settings();
 
     let db_for_land_hook = db_path.clone();
@@ -356,5 +446,6 @@ pub(super) fn assemble_repo_instance(
         retention: RetentionJob::new(cfg),
         next_retention_at: Instant::now(),
         retention_task: None,
+        _root_lock: None,
     })
 }

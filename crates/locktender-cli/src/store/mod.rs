@@ -17,7 +17,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use locktender_core::{PrNumber, Priority, QueueState, UnixSecs};
+use locktender_core::{BatchRun, PrNumber, Priority, QueueState, UnixSecs};
 pub use locktender_resources::{ProfileCalibration, ResourceSampleInput, TelemetryPressureStats};
 pub use locktender_tui::{AuditCounters, BranchTicket};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -89,24 +89,14 @@ impl SqliteStore {
             .transpose()
     }
 
-    /// Restores persisted queue state on daemon boot, clearing transient OS process handles
-    /// and interrupted in-flight assembly/push markers while preserving aging scores, bisection
-    /// shards, and explicit `policy_held_lands` (`pre_land` deploy-freeze holds).
-    pub fn load_for_daemon_boot(&self) -> anyhow::Result<QueueState> {
+    /// Restores persisted queue state on daemon boot; `has_run` tells which active batches have a
+    /// run that can be continued. See [`QueueState::resume_after_restart`].
+    pub fn load_for_daemon_boot(
+        &self,
+        has_run: impl Fn(&BatchRun) -> bool,
+    ) -> anyhow::Result<QueueState> {
         let mut state = self.load_state()?.unwrap_or_default();
-        for (_, aborted) in std::mem::take(&mut state.active_batches) {
-            if aborted.is_bisect_shard {
-                state.bisect_queue.push_front(aborted.prs);
-            }
-        }
-        for (_, aborted_asm) in std::mem::take(&mut state.assembling) {
-            if aborted_asm.is_bisect_shard {
-                state.bisect_queue.push_front(aborted_asm.prs);
-            }
-        }
-        state.landing_batches.clear();
-        state.landing_batch_shas.clear();
-        state.landing_started_at.clear();
+        state.resume_after_restart(has_run);
         Ok(state)
     }
 

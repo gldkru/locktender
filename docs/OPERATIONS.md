@@ -134,6 +134,8 @@ WantedBy=multi-user.target
 
 `systemctl stop` (SIGTERM) cancels the running slots and exits; interrupted batches are requeued at the next start. Keep `TimeoutStopSec` at 15 or more so the daemon can finish a landing in progress.
 
+With `backend = "local_slots"` running tests also survive a crash of the daemon if the unit sets `KillMode=process`: the restarted daemon continues them. With `KillMode=mixed` systemd kills them and their batches are requeued. A run left without a daemon ends itself after 10 minutes ([RFC 0009](rfc/0009-slot-supervisors.md)).
+
 ### Disk usage
 
 Once an hour each project deletes old run logs (`[storage] log_retention_days`, `max_logs_gb`) and telemetry rows in `state.db` (`telemetry_retention_days`). Set a limit to `0` to keep that data. `bare.git` and warm slot caches are not touched.
@@ -207,6 +209,11 @@ LOCKTENDER_HOST=ci-host scripts/deploy.sh [--wait]
 
 The script rsyncs the checkout to the host and starts `scripts/upgrade-host.sh` there as a transient `locktender-upgrade` user unit (`Nice=15`, `CPUWeight=20`, survives a dropped SSH session). The unit builds with `LOCKTENDER_BUILD_COMMIT=<sha>`, runs `check-config` with the new binary, and installs it by atomic rename. It never restarts the service itself.
 
-The daemon watches its own executable. A new binary that stays unchanged for 5 s is checked with `<new binary> check-config --config <cfg>`; a failing binary is logged and ignored until replaced again. A passing one starts a **drain**: no new batch or bisect shard starts (P0 preemption and the running batch's own flaky retry still do), the running batch finishes and lands, then the daemon exits with status `75` and systemd's `Restart=` starts the new binary. A drain longer than 60 min exits anyway; the interrupted batch is requeued at startup. Requires `Restart=on-failure` or `Restart=always`.
+The daemon watches its own executable. A new binary that stays unchanged for 5 s is checked with `<new binary> check-config --config <cfg>`; a failing binary is logged and ignored until replaced again. After a passing check no new batch or bisect shard starts until the new binary has taken over:
 
-Verify: `locktender --version` (`<version> (<sha>)`) and `journalctl --user -u locktender -g 'upgrade|restarting|daemon online'`.
+- `backend = "local_slots"`: running tests continue, and the daemon replaces itself with the new binary within seconds, under the same pid ([RFC 0009](rfc/0009-slot-supervisors.md)).
+- Docker, SSH and external CI runs are waited for (**drain**): the batch finishes and lands first. After 60 min the daemon switches anyway and requeues the interrupted batch.
+
+The environment is kept across an upgrade; to apply a changed `EnvironmentFile=`, use `systemctl restart`. If the daemon cannot replace itself, it exits with status `75` for systemd to restart it, which requires `Restart=on-failure` or `Restart=always`.
+
+Verify: `locktender --version` (`<version> (<sha>)`) and `journalctl --user -u locktender -g 'upgrading|switching|daemon online'`.

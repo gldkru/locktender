@@ -50,6 +50,10 @@ pub(crate) enum Commands {
         #[arg(long, default_value = "https://api.github.com")]
         github_api_base: String,
     },
+    /// Execute one slot run for the daemon that started this process.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    SlotSupervisor { runs_dir: PathBuf },
     /// Enqueue or reprioritize a branch (`--branch`, for `forge = "git"`) or PR (`--pr`, for `forge = "github"`/`"gitlab"`).
     Enqueue {
         #[arg(short, long, default_value = "locktender.example.toml")]

@@ -16,6 +16,7 @@ path = "src/bin/locktender.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+libc.workspace = true
 locktender-core.workspace = true
 locktender-flaky.workspace = true
 locktender-forge.workspace = true

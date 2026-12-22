@@ -5,7 +5,11 @@
 //! in RAM, and kills the entire POSIX process group (`-pgid`) on preemption/cancellation.
 
 mod command;
+mod detached;
+mod request;
 mod supervise;
+#[cfg(unix)]
+mod supervisor_process;
 #[cfg(test)]
 mod tests;
 
@@ -13,21 +17,25 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use locktender_core::{BatchId, RunProfile, SlotId, SlotWarmth};
 use locktender_git::{CacheNamespace, GitEngine};
 use tokio::sync::oneshot;
 
-use crate::log_sink::{LiveLogSink, RING_CAPACITY_BYTES};
-use crate::{AdapterError, CiBackend, SlotPollOutcome, SlotRunMetrics, SlotRunSpec};
+use crate::{AdapterError, CiBackend, SlotPollOutcome, SlotRunSpec};
 pub use locktender_resources::host_probe::systemd_user_scope_available;
 use locktender_resources::host_probe::{HostSnapshot, sample_admission_host_snapshot};
 
 #[cfg(unix)]
 use crate::process_group::signal_process_group;
-use command::{RunContext, build_command, configure_command, scope_unit_name};
-use supervise::{SlotSupervisor, kill_slot_scope};
+use command::scope_unit_name;
+pub use detached::{DAEMON_LOCK_FILE, DetachedConfig, stop_detached_runs};
+use detached::{DetachedPoll, DetachedRun};
+use request::RunRequest;
+use supervise::{FinishedRun, SlotSupervisor, kill_slot_scope};
+#[cfg(unix)]
+pub use supervisor_process::run_slot_supervisor;
 
 #[derive(Debug, Clone)]
 pub struct LocalSlotRunnerConfig {
@@ -52,11 +60,11 @@ enum SlotEntry {
         cancel_tx: Option<oneshot::Sender<()>>,
         join_handle: Option<tokio::task::JoinHandle<()>>,
     },
+    /// Supervised by a process of its own.
+    Detached(Box<DetachedRun>),
     Finished {
         batch_id: BatchId,
-        passed: bool,
-        log_tail: String,
-        metrics: Option<SlotRunMetrics>,
+        result: FinishedRun,
     },
 }
 
@@ -71,6 +79,7 @@ pub struct LocalSlotRunner {
     cfg: LocalSlotRunnerConfig,
     slots: Arc<Mutex<BTreeMap<SlotId, SlotEntry>>>,
     host_probe: HostProbe,
+    detached: Option<DetachedConfig>,
 }
 
 impl LocalSlotRunner {
@@ -80,7 +89,22 @@ impl LocalSlotRunner {
             cfg,
             slots: Arc::new(Mutex::new(BTreeMap::new())),
             host_probe: sample_admission_host_snapshot,
+            detached: None,
         }
+    }
+
+    /// Runs every slot command under a supervisor process that outlives this one, and attaches to
+    /// the runs an earlier process left. Blocks while it stops unusable ones.
+    #[must_use]
+    pub fn with_supervisors(mut self, cfg: DetachedConfig) -> Self {
+        {
+            let mut guard = self.slots.lock().expect("slots mutex");
+            for run in DetachedRun::attach_all(&cfg.runs_dir) {
+                guard.insert(run.request.spec.slot, SlotEntry::Detached(Box::new(run)));
+            }
+        }
+        self.detached = Some(cfg);
+        self
     }
 
     #[cfg(test)]
@@ -128,28 +152,49 @@ impl LocalSlotRunner {
             })
     }
 
-    /// Creates the log of this try, points the batch's `latest` symlink at it and returns the log
-    /// path with the sink writing to it.
-    fn open_run_log(&self, spec: &SlotRunSpec) -> (String, Arc<Mutex<LiveLogSink>>) {
-        let try_filename = format!(
-            "batch-{}-slot-{}-try-{}.log",
-            spec.batch_id, spec.slot, spec.attempt
+    /// Supervises the run on a task of this process.
+    fn start_in_process(&self, request: &RunRequest) -> std::io::Result<()> {
+        let (child, sink) = request.spawn()?;
+        let pgid = child.id();
+        let supervisor = SlotSupervisor::new(request, pgid, self.host_probe, sink);
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let run_id = LOCAL_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let (slot, batch_id) = (request.spec.slot, request.spec.batch_id);
+
+        let mut guard = self.slots.lock().expect("slots mutex");
+        guard.insert(
+            slot,
+            SlotEntry::Running {
+                run_id,
+                batch_id,
+                pgid,
+                cgroup_scope_dir: Arc::clone(&supervisor.cgroup_scope_dir),
+                scope_unit: request.scope_unit(),
+                live_rss_mb: Arc::clone(&supervisor.live_rss_mb),
+                start_avail_ram_mb: request.baseline_host.avail_ram_mb,
+                cancel_tx: Some(cancel_tx),
+                join_handle: None,
+            },
         );
-        let log_path = self.cfg.logs_dir.join(&try_filename);
-        let latest_link = self
-            .cfg
-            .logs_dir
-            .join(format!("batch-{}-slot-{}.log", spec.batch_id, spec.slot));
-        let _ = std::fs::remove_file(&latest_link);
-        #[cfg(unix)]
-        {
-            let _ = std::os::unix::fs::symlink(&try_filename, &latest_link);
+        let slots = Arc::clone(&self.slots);
+        // The task cannot publish its result before the lock is released below.
+        let handle = tokio::spawn(async move {
+            let Some(result) = supervisor.run(child, cancel_rx).await else {
+                return;
+            };
+            let mut guard = slots.lock().expect("slots mutex");
+            // Publish the result only if the slot still belongs to this run.
+            if matches!(
+                guard.get(&slot),
+                Some(SlotEntry::Running { run_id: cur_run, .. }) if *cur_run == run_id
+            ) {
+                guard.insert(slot, SlotEntry::Finished { batch_id, result });
+            }
+        });
+        if let Some(SlotEntry::Running { join_handle, .. }) = guard.get_mut(&slot) {
+            *join_handle = Some(handle);
         }
-        let _ = std::fs::remove_file(&log_path);
-        let log_file = crate::create_log_file_nofollow(&log_path).ok();
-        let log_path_str = log_path.to_string_lossy().into_owned();
-        let sink = Arc::new(Mutex::new(LiveLogSink::new(log_file, RING_CAPACITY_BYTES)));
-        (log_path_str, sink)
+        Ok(())
     }
 }
 
@@ -169,109 +214,41 @@ impl CiBackend for LocalSlotRunner {
         std::fs::create_dir_all(&cache_dir)
             .map_err(|e| AdapterError::Runner(format!("mkdir cache namespace failed: {e}")))?;
 
-        let cmd_str = self.command_line(&spec);
         let use_cgroup_scope = self.cfg.enforce_cgroup
             && (spec.allocated_cores.is_some() || spec.allocated_ram_mb.is_some())
             && systemd_user_scope_available();
-        let unit_name = use_cgroup_scope.then(|| scope_unit_name(&spec));
-        let scope_unit = unit_name.as_ref().map(|u| format!("{u}.scope"));
-        let mut cmd = build_command(&spec, &cmd_str, unit_name.as_deref());
-
-        let junit_path = self.cfg.logs_dir.join(format!(
-            "batch-{}-slot-{}-try-{}.junit.xml",
+        let run_name = format!(
+            "batch-{}-slot-{}-try-{}",
             spec.batch_id, spec.slot, spec.attempt
-        ));
-        let _ = std::fs::remove_file(&junit_path);
-        let junit_path_str = junit_path.to_string_lossy().into_owned();
-        configure_command(
-            &mut cmd,
-            &spec,
-            &RunContext {
-                slot_dir: &slot_dir,
-                cache_dir: &cache_dir,
-                junit_path: &junit_path_str,
-                namespace,
-                effective_warmth,
-                use_cgroup_scope,
-            },
         );
-
-        let started_instant = Instant::now();
-        // Without a dedicated scope the run inherits the daemon's cgroup, so (like admission) its
-        // CPU pressure is the daemon cgroup's PSI, not host PSI inflated by throttled siblings.
-        let baseline_host = (self.host_probe)(&slot_dir, !use_cgroup_scope);
-        let allocated_cores = spec.allocated_cores.unwrap_or(baseline_host.total_cores);
-
-        let child = cmd
-            .spawn()
-            .map_err(|e| AdapterError::Runner(format!("failed to spawn `{cmd_str}`: {e}")))?;
-
-        let pgid = child.id();
-        let cgroup_scope_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
-        let live_rss_mb = Arc::new(AtomicU64::new(0));
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-        let run_id = LOCAL_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut guard = self.slots.lock().expect("slots mutex");
-            guard.insert(
-                spec.slot,
-                SlotEntry::Running {
-                    run_id,
-                    batch_id: spec.batch_id,
-                    pgid,
-                    cgroup_scope_dir: Arc::clone(&cgroup_scope_dir),
-                    scope_unit: scope_unit.clone(),
-                    live_rss_mb: Arc::clone(&live_rss_mb),
-                    start_avail_ram_mb: baseline_host.avail_ram_mb,
-                    cancel_tx: Some(cancel_tx),
-                    join_handle: None,
-                },
-            );
-        }
-
-        let (log_path, sink) = self.open_run_log(&spec);
-        let supervisor = SlotSupervisor {
-            slot: spec.slot,
-            batch_id: spec.batch_id,
-            run_id,
-            slots: Arc::clone(&self.slots),
-            timeout: self.cfg.timeout,
-            slot_dir,
-            pgid,
-            use_cgroup_scope,
-            cgroup_scope_dir,
-            scope_unit,
-            host_probe: self.host_probe,
-            live_rss_mb,
-            sink,
-            log_path,
+        let junit_path = self.cfg.logs_dir.join(format!("{run_name}.junit.xml"));
+        let _ = std::fs::remove_file(&junit_path);
+        let request = RunRequest {
+            format: detached::FORMAT,
+            command: self.command_line(&spec),
+            log_path: self.cfg.logs_dir.join(format!("{run_name}.log")),
             junit_path,
-            effective_warmth,
-            allocated_cores,
-            started_instant,
-            peak_pgid_rss_mb: 0,
-            peak_host_used_ram_mb: baseline_host.used_ram_mb(),
-            peak_load1: baseline_host.load1,
-            peak_cpu_psi_pct: baseline_host.cpu_psi_pct,
-            baseline_host,
+            timeout: self.cfg.timeout,
+            warmth: effective_warmth,
+            scope_name: use_cgroup_scope.then(|| scope_unit_name(&spec)),
+            // Without a dedicated scope the run inherits the daemon's cgroup, so (like admission)
+            // its CPU pressure is the daemon cgroup's PSI, not host PSI inflated by throttled
+            // siblings.
+            baseline_host: (self.host_probe)(&slot_dir, !use_cgroup_scope),
+            slot_dir,
+            cache_dir,
+            spec,
         };
-        let handle = tokio::spawn(supervisor.run(child, cancel_rx));
-
-        {
-            let mut guard = self.slots.lock().expect("slots mutex");
-            if let Some(SlotEntry::Running {
-                run_id: cur_run,
-                join_handle,
-                ..
-            }) = guard.get_mut(&spec.slot)
-                && *cur_run == run_id
-            {
-                *join_handle = Some(handle);
-            }
-        }
-
-        Ok(())
+        let started = match &self.detached {
+            Some(cfg) => DetachedRun::spawn(cfg, request.clone()).map(|run| {
+                let mut guard = self.slots.lock().expect("slots mutex");
+                guard.insert(request.spec.slot, SlotEntry::Detached(Box::new(run)));
+            }),
+            None => self.start_in_process(&request),
+        };
+        started.map_err(|e| {
+            AdapterError::Runner(format!("failed to spawn `{}`: {e}", request.command))
+        })
     }
 
     async fn poll_slot(&self, slot: SlotId) -> Result<SlotPollOutcome, AdapterError> {
@@ -281,22 +258,23 @@ impl CiBackend for LocalSlotRunner {
             Some(SlotEntry::Running { batch_id, .. }) => Ok(SlotPollOutcome::Running {
                 batch_id: *batch_id,
             }),
+            Some(SlotEntry::Detached(run)) => {
+                let batch_id = run.request.spec.batch_id;
+                match run.poll() {
+                    DetachedPoll::Running => Ok(SlotPollOutcome::Running { batch_id }),
+                    DetachedPoll::Finished(result) => {
+                        // Its files stay until the next run of the slot, for a daemon that dies
+                        // before it has saved what this result led to.
+                        guard.remove(&slot);
+                        Ok(result.into_outcome(batch_id))
+                    }
+                }
+            }
             Some(SlotEntry::Finished { .. }) => {
-                let Some(SlotEntry::Finished {
-                    batch_id,
-                    passed,
-                    log_tail,
-                    metrics,
-                }) = guard.remove(&slot)
-                else {
+                let Some(SlotEntry::Finished { batch_id, result }) = guard.remove(&slot) else {
                     unreachable!()
                 };
-                Ok(SlotPollOutcome::Finished {
-                    batch_id,
-                    passed,
-                    log_tail,
-                    metrics,
-                })
+                Ok(result.into_outcome(batch_id))
             }
         }
     }
@@ -305,6 +283,7 @@ impl CiBackend for LocalSlotRunner {
         let guard = self.slots.lock().expect("slots mutex");
         match guard.get(&slot) {
             Some(SlotEntry::Running { live_rss_mb, .. }) => live_rss_mb.load(Ordering::Relaxed),
+            Some(SlotEntry::Detached(run)) => run.live_rss_mb(),
             _ => 0,
         }
     }
@@ -315,8 +294,35 @@ impl CiBackend for LocalSlotRunner {
             Some(SlotEntry::Running {
                 start_avail_ram_mb, ..
             }) => Some(*start_avail_ram_mb),
+            Some(SlotEntry::Detached(run)) => Some(run.request.baseline_host.avail_ram_mb),
             _ => None,
         }
+    }
+
+    fn attached_runs(&self) -> Vec<SlotRunSpec> {
+        let guard = self.slots.lock().expect("slots mutex");
+        guard
+            .values()
+            .filter_map(|entry| match entry {
+                SlotEntry::Detached(run) => Some(run.request.spec.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn drop_attached_run(&self, slot: SlotId) {
+        let mut guard = self.slots.lock().expect("slots mutex");
+        if matches!(guard.get(&slot), Some(SlotEntry::Detached(_)))
+            && let Some(SlotEntry::Detached(run)) = guard.remove(&slot)
+        {
+            drop(guard);
+            run.stop();
+        }
+    }
+
+    fn outlives_daemon(&self, slot: SlotId) -> bool {
+        let guard = self.slots.lock().expect("slots mutex");
+        matches!(guard.get(&slot), Some(SlotEntry::Detached(_)))
     }
 
     async fn cancel_slot(&self, slot: SlotId) -> Result<(), AdapterError> {
@@ -324,6 +330,11 @@ impl CiBackend for LocalSlotRunner {
             let mut guard = self.slots.lock().expect("slots mutex");
             guard.remove(&slot)
         };
+        if let Some(SlotEntry::Detached(run)) = removed {
+            return tokio::task::spawn_blocking(move || run.stop())
+                .await
+                .map_err(|e| AdapterError::Runner(format!("stopping slot-{slot}: {e}")));
+        }
         if let Some(SlotEntry::Running {
             pgid,
             cgroup_scope_dir,

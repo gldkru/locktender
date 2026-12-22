@@ -1,7 +1,6 @@
 //! Supervision of one spawned local run: resource sampling, exit / timeout / cancel handling,
-//! process-group and scope teardown, and recording of the outcome.
+//! process-group and scope teardown. Runs inside the daemon or in a slot supervisor process.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,15 +12,17 @@ use locktender_resources::host_probe::{
     HostSnapshot, kill_cgroup_scope, resolve_pid_cgroup_scope_dir, sample_cgroup_memory_mb,
     sample_pgid_rss_mb,
 };
+use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use super::{HostProbe, SlotEntry};
-use crate::SlotRunMetrics;
+use super::HostProbe;
+use super::request::RunRequest;
 use crate::log_sink::{LiveLogSink, pump_stream_to_sink};
 #[cfg(unix)]
 use crate::process_group::signal_process_group;
+use crate::{SlotPollOutcome, SlotRunMetrics};
 
 const PUMP_DRAIN_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -46,6 +47,25 @@ pub(super) async fn kill_slot_scope(
     }
 }
 
+/// Result of a run that was not cancelled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct FinishedRun {
+    pub(super) passed: bool,
+    pub(super) log_tail: String,
+    pub(super) metrics: SlotRunMetrics,
+}
+
+impl FinishedRun {
+    pub(super) fn into_outcome(self, batch_id: BatchId) -> SlotPollOutcome {
+        SlotPollOutcome::Finished {
+            batch_id,
+            passed: self.passed,
+            log_tail: self.log_tail,
+            metrics: Some(self.metrics),
+        }
+    }
+}
+
 enum Outcome {
     Exited(std::io::Result<std::process::ExitStatus>),
     TimedOut,
@@ -54,34 +74,70 @@ enum Outcome {
 
 /// Everything the background task of one run needs besides the child itself.
 pub(super) struct SlotSupervisor {
-    pub(super) slot: SlotId,
-    pub(super) batch_id: BatchId,
-    pub(super) run_id: u64,
-    pub(super) slots: Arc<Mutex<BTreeMap<SlotId, SlotEntry>>>,
-    pub(super) timeout: Duration,
-    pub(super) slot_dir: PathBuf,
-    pub(super) pgid: Option<u32>,
-    pub(super) use_cgroup_scope: bool,
+    slot: SlotId,
+    timeout: Duration,
+    slot_dir: PathBuf,
+    pgid: Option<u32>,
+    use_cgroup_scope: bool,
     pub(super) cgroup_scope_dir: Arc<Mutex<Option<PathBuf>>>,
-    pub(super) scope_unit: Option<String>,
-    pub(super) host_probe: HostProbe,
+    scope_unit: Option<String>,
+    host_probe: HostProbe,
     pub(super) live_rss_mb: Arc<AtomicU64>,
-    pub(super) sink: Arc<Mutex<LiveLogSink>>,
-    pub(super) log_path: String,
-    pub(super) junit_path: PathBuf,
-    pub(super) effective_warmth: SlotWarmth,
-    pub(super) allocated_cores: u32,
-    pub(super) started_instant: Instant,
-    pub(super) peak_pgid_rss_mb: u64,
-    pub(super) peak_host_used_ram_mb: u64,
-    pub(super) peak_load1: f64,
-    pub(super) peak_cpu_psi_pct: f64,
-    pub(super) baseline_host: HostSnapshot,
+    sink: Arc<Mutex<LiveLogSink>>,
+    log_path: String,
+    junit_path: PathBuf,
+    effective_warmth: SlotWarmth,
+    allocated_cores: u32,
+    started_instant: Instant,
+    peak_pgid_rss_mb: u64,
+    peak_host_used_ram_mb: u64,
+    peak_load1: f64,
+    peak_cpu_psi_pct: f64,
+    baseline_host: HostSnapshot,
 }
 
 impl SlotSupervisor {
-    /// Drives the run to its end and records the result, unless it was cancelled or replaced.
-    pub(super) async fn run(mut self, mut child: Child, mut cancel_rx: oneshot::Receiver<()>) {
+    /// Supervisor of the run described by `req` whose command was just spawned as `pgid`.
+    pub(super) fn new(
+        req: &RunRequest,
+        pgid: Option<u32>,
+        host_probe: HostProbe,
+        sink: Arc<Mutex<LiveLogSink>>,
+    ) -> Self {
+        let baseline_host = req.baseline_host.clone();
+        Self {
+            slot: req.spec.slot,
+            timeout: req.timeout,
+            slot_dir: req.slot_dir.clone(),
+            pgid,
+            use_cgroup_scope: req.scope_name.is_some(),
+            cgroup_scope_dir: Arc::default(),
+            scope_unit: req.scope_unit(),
+            host_probe,
+            live_rss_mb: Arc::default(),
+            sink,
+            log_path: req.log_path.to_string_lossy().into_owned(),
+            junit_path: req.junit_path.clone(),
+            effective_warmth: req.warmth,
+            allocated_cores: req
+                .spec
+                .allocated_cores
+                .unwrap_or(baseline_host.total_cores),
+            started_instant: Instant::now(),
+            peak_pgid_rss_mb: 0,
+            peak_host_used_ram_mb: baseline_host.used_ram_mb(),
+            peak_load1: baseline_host.load1,
+            peak_cpu_psi_pct: baseline_host.cpu_psi_pct,
+            baseline_host,
+        }
+    }
+
+    /// Drives the run to its end; `None` if it was cancelled.
+    pub(super) async fn run(
+        mut self,
+        mut child: Child,
+        mut cancel_rx: oneshot::Receiver<()>,
+    ) -> Option<FinishedRun> {
         let out_pump = child.stdout.take().map(|out| {
             let s = Arc::clone(&self.sink);
             tokio::spawn(async move { pump_stream_to_sink(out, s).await })
@@ -96,7 +152,10 @@ impl SlotSupervisor {
         self.sample_once();
 
         match outcome {
-            Outcome::Cancelled => self.kill_and_reap(&mut child, out_pump, err_pump).await,
+            Outcome::Cancelled => {
+                self.kill_and_reap(&mut child, out_pump, err_pump).await;
+                None
+            }
             Outcome::TimedOut => {
                 self.kill_and_reap(&mut child, out_pump, err_pump).await;
 
@@ -110,7 +169,7 @@ impl SlotSupervisor {
                     .map(|mut g| g.finish_tail(Some(&footer)))
                     .unwrap_or_else(|_| footer);
 
-                self.record_finished(false, tail, None);
+                Some(self.finished(false, tail, None))
             }
             Outcome::Exited(res) => {
                 let exit_code = res.as_ref().ok().and_then(std::process::ExitStatus::code);
@@ -126,7 +185,7 @@ impl SlotSupervisor {
                     .map(|mut g| g.finish_tail(None))
                     .unwrap_or_default();
 
-                self.record_finished(passed, tail, exit_code);
+                Some(self.finished(passed, tail, exit_code))
             }
         }
     }
@@ -214,6 +273,14 @@ impl SlotSupervisor {
         crate::drain_pump_bounded(err_pump, PUMP_DRAIN_TIMEOUT).await;
     }
 
+    fn finished(&self, passed: bool, log_tail: String, exit_code: Option<i32>) -> FinishedRun {
+        FinishedRun {
+            passed,
+            log_tail,
+            metrics: self.build_metrics(exit_code),
+        }
+    }
+
     fn build_metrics(&self, code: Option<i32>) -> SlotRunMetrics {
         SlotRunMetrics {
             warmth: self.effective_warmth,
@@ -229,25 +296,6 @@ impl SlotSupervisor {
                 .is_some()
                 .then(|| self.junit_path.to_string_lossy().into_owned()),
             exit_code: code,
-        }
-    }
-
-    /// Publishes the result if the slot still belongs to this run.
-    fn record_finished(&self, passed: bool, log_tail: String, exit_code: Option<i32>) {
-        let mut guard = self.slots.lock().expect("slots mutex");
-        if matches!(
-            guard.get(&self.slot),
-            Some(SlotEntry::Running { run_id: cur_run, .. }) if *cur_run == self.run_id
-        ) {
-            guard.insert(
-                self.slot,
-                SlotEntry::Finished {
-                    batch_id: self.batch_id,
-                    passed,
-                    log_tail,
-                    metrics: Some(self.build_metrics(exit_code)),
-                },
-            );
         }
     }
 }

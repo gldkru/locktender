@@ -103,7 +103,7 @@ Building from source needs a Rust toolchain; running needs `git` ≥ 2.38 (for `
 - **Monorepo scopes:** independent queues per path scope; shared files escalate to a global lane.
 - **Conflict resolvers:** auto-resolve lockfiles and generated code.
 - **Forges and plugins:** plain git, GitHub, GitLab or command hooks; notify humans or agents, gate landings, receive signed webhooks.
-- **Observability and upgrades:** `locktender top`, `status --json`; a new binary drains and restarts the daemon without killing the running batch.
+- **Observability and upgrades:** `locktender top`, `status --json`; a new binary takes over without interrupting running tests.
 
 ## Support tiers
 

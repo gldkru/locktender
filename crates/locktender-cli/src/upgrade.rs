@@ -3,16 +3,17 @@
 //! The daemon remembers the identity of its own executable. When a new binary is installed
 //! at that path (atomic rename), it waits until the file has been stable for a few seconds,
 //! gates it with `<new binary> check-config --config <cfg>`, then drains: no new slot runs
-//! start, everything else (polling, landing, syncing) continues. Once no batch is assembling
-//! or running, the daemon exits with [`UPGRADE_EXIT_CODE`] and the service manager restarts it
-//! on the new binary. A drain that outlives [`DRAIN_DEADLINE`] exits anyway: the interrupted
-//! batch is requeued on startup, the same as any restart.
+//! start, everything else (polling, landing, syncing) continues. Runs under a slot supervisor
+//! (`RFC 0009`) are not waited for. Once nothing else runs, the daemon replaces itself with the new
+//! binary ([`replace_process`]), which attaches to the supervised runs. A drain that outlives
+//! [`DRAIN_DEADLINE`] ends anyway: the interrupted batch is requeued on startup.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
-/// Exit status of a daemon that stops to be restarted on a newly installed binary.
+/// Exit status of a daemon that could not replace itself with a newly installed binary and relies
+/// on the service manager to start it.
 /// Non-zero so `Restart=on-failure` units restart it too.
 pub const UPGRADE_EXIT_CODE: i32 = 75;
 
@@ -63,7 +64,7 @@ pub enum UpgradeStep {
     StartDrain,
     /// Drain was cancelled (the running binary is back, or a newer binary is unvalidated).
     StopDrain,
-    /// Idle (or drain deadline passed): exit with [`UPGRADE_EXIT_CODE`].
+    /// Nothing left to wait for (or drain deadline passed): switch to the new binary.
     Exit { forced: bool },
 }
 
@@ -108,7 +109,7 @@ impl UpgradeWatcher {
     }
 
     /// One observation. `current` is the executable's fingerprint now (`None` while missing,
-    /// e.g. between unlink and create); `idle` is true when no batch is assembling or running.
+    /// e.g. between unlink and create); `idle` is true when a restart would interrupt nothing.
     pub fn poll(&mut self, current: Option<Fingerprint>, idle: bool, now: Instant) -> UpgradeStep {
         let Some(current) = current else {
             return UpgradeStep::None;
@@ -200,6 +201,32 @@ pub async fn gate_binary(exe: &Path, config: &Path) -> Result<(), String> {
             };
             Err(format!("{}: {}", out.status, msg.trim()))
         }
+    }
+}
+
+/// Continues as `exe` with the arguments, environment and pid of this process. If that fails, exits
+/// with [`UPGRADE_EXIT_CODE`] so that the service manager starts the new binary.
+pub fn replace_process(exe: &Path) -> ! {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .exec();
+        eprintln!("[locktender] cannot replace the process, exiting to be restarted: {err}");
+    }
+    #[cfg(not(unix))]
+    let _ = exe;
+    std::process::exit(UPGRADE_EXIT_CODE)
+}
+
+/// Reaps children that ended while the previous binary was being replaced by this one. Must run
+/// before this process starts any child.
+pub fn reap_inherited_children() {
+    #[cfg(unix)]
+    // SAFETY: non-blocking `waitpid` without a status pointer; nobody else waits for children yet.
+    unsafe {
+        while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
     }
 }
 

@@ -169,6 +169,16 @@ impl<F: Forge, C: CiBackend> Orchestrator<F, C> {
         self.state.active_batches.is_empty() && self.state.assembling.is_empty()
     }
 
+    /// No batch is assembling, and every running one continues without this process.
+    pub fn can_hand_over(&self) -> bool {
+        self.state.assembling.is_empty()
+            && self
+                .state
+                .active_batches
+                .iter()
+                .all(|(&slot, b)| b.completed_waiting_for_parent || self.ci.outlives_daemon(slot))
+    }
+
     pub fn with_on_landed_hook(
         mut self,
         hook: impl Fn(&[PrNumber], &CommitSha) + Send + Sync + 'static,

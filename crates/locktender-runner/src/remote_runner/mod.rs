@@ -355,6 +355,18 @@ impl<L: CiBackend> CiBackend for ClusterSlotRunner<L> {
         }
     }
 
+    fn attached_runs(&self) -> Vec<SlotRunSpec> {
+        self.local.attached_runs()
+    }
+
+    fn drop_attached_run(&self, slot: SlotId) {
+        self.local.drop_attached_run(slot);
+    }
+
+    fn outlives_daemon(&self, slot: SlotId) -> bool {
+        !self.remote_configs.contains_key(&slot) && self.local.outlives_daemon(slot)
+    }
+
     fn slot_start_avail_ram_mb(&self, slot: SlotId) -> Option<u64> {
         if self.remote_configs.contains_key(&slot) {
             None

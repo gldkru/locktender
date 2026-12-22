@@ -247,6 +247,48 @@ impl QueueState {
             .collect()
     }
 
+    /// Settles what a stopped daemon left behind. Batches whose run can be continued
+    /// (`has_run`) or that already completed stay active, as long as the batch they are stacked
+    /// on stays too; interrupted ones go back to the queue. Aging, bisection shards and
+    /// `policy_held_lands` are kept.
+    pub fn resume_after_restart(&mut self, has_run: impl Fn(&BatchRun) -> bool) {
+        let (mut kept, mut dropped): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            std::mem::take(&mut self.active_batches)
+                .into_iter()
+                .partition(|(_, b)| b.completed_waiting_for_parent || has_run(b));
+        loop {
+            let ids: BTreeSet<BatchId> = kept.values().map(|b| b.id).collect();
+            let (stay, orphaned): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                kept.into_iter().partition(|(_, b)| {
+                    b.speculative_parent
+                        .is_none_or(|parent| ids.contains(&parent))
+                });
+            kept = stay;
+            if orphaned.is_empty() {
+                break;
+            }
+            dropped.extend(orphaned);
+        }
+        self.active_batches = kept;
+        let interrupted = std::mem::take(&mut self.assembling);
+        let shards = dropped
+            .into_values()
+            .map(|b| (b.is_bisect_shard, b.prs))
+            .chain(
+                interrupted
+                    .into_values()
+                    .map(|a| (a.is_bisect_shard, a.prs)),
+            );
+        for (is_bisect_shard, prs) in shards {
+            if is_bisect_shard {
+                self.bisect_queue.push_front(prs);
+            }
+        }
+        self.landing_batches.clear();
+        self.landing_batch_shas.clear();
+        self.landing_started_at.clear();
+    }
+
     pub fn is_slot_busy(&self, slot: SlotId) -> bool {
         self.active_batches.contains_key(&slot) || self.assembling.contains_key(&slot)
     }
@@ -312,9 +354,55 @@ pub struct PendingFinalization {
 
 #[cfg(test)]
 mod tests {
-    use super::QueueState;
+    use super::{BatchRun, QueueState};
     use crate::test_support::mk_pr;
     use crate::types::Priority;
+
+    fn batch(slot: u32, id: u64, parent: Option<u64>) -> BatchRun {
+        BatchRun {
+            id,
+            slot,
+            base_sha: "base".into(),
+            tip_sha: "tip".into(),
+            prs: vec![id],
+            profile: crate::types::RunProfile::Full,
+            scope: None,
+            retries_used: 0,
+            started_at: 0,
+            is_emergency: false,
+            is_bisect_shard: true,
+            is_post_drift_verify: false,
+            speculative_parent: parent,
+            completed_waiting_for_parent: false,
+            pending_drift: None,
+            pending_drift_main: None,
+            tested_shas: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn restart_keeps_continued_batches_and_requeues_those_stacked_on_lost_ones() {
+        let mut state = QueueState::default();
+        // 1 <- 2 <- 3 with the run of 1 lost; 4 <- 5 with 5 completed.
+        for b in [
+            batch(0, 1, None),
+            batch(1, 2, Some(1)),
+            batch(2, 3, Some(2)),
+            batch(3, 4, None),
+            BatchRun {
+                completed_waiting_for_parent: true,
+                ..batch(4, 5, Some(4))
+            },
+        ] {
+            state.active_batches.insert(b.slot, b);
+        }
+        state.resume_after_restart(|b| b.id != 1 && b.id != 5);
+        let kept: Vec<u64> = state.active_batches.values().map(|b| b.id).collect();
+        assert_eq!(kept, [4, 5]);
+        let mut requeued: Vec<_> = state.bisect_queue.into_iter().flatten().collect();
+        requeued.sort_unstable();
+        assert_eq!(requeued, [1, 2, 3]);
+    }
 
     #[test]
     fn aging_allows_waiting_p2_to_overtake_fresh_p1() {

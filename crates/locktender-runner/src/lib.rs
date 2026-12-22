@@ -171,6 +171,19 @@ pub trait CiBackend: Send + Sync {
 
     fn cancel_slot(&self, slot: SlotId) -> impl Future<Output = Result<(), AdapterError>> + Send;
 
+    /// Runs started by an earlier daemon process that this backend took over, running or finished.
+    fn attached_runs(&self) -> Vec<SlotRunSpec> {
+        Vec::new()
+    }
+
+    /// Stops and forgets a run listed by [`Self::attached_runs`]. May block for a few seconds.
+    fn drop_attached_run(&self, _slot: SlotId) {}
+
+    /// Whether the current run of `slot` continues without this process and can be attached to.
+    fn outlives_daemon(&self, _slot: SlotId) -> bool {
+        false
+    }
+
     /// Returns the most recently sampled resident memory (MiB) of `slot`'s active process group / container.
     fn live_slot_rss_mb(&self, _slot: SlotId) -> u64 {
         0

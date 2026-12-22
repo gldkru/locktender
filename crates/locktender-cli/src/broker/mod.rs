@@ -16,24 +16,23 @@ pub use webhooks::WebhookDebouncer;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use locktender_core::UnixSecs;
+use locktender_core::{SlotId, UnixSecs};
 use locktender_runner::CiBackend;
 
 use crate::config::AppConfig;
 use crate::engine::RemoteSync;
-use instance::{FetchStep, build_cancellable};
+use instance::{BuildContext, FetchStep, build_with};
 
 /// Why [`run_daemon`] returned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonExit {
     /// SIGTERM, or Ctrl-C / SIGINT.
     Shutdown,
-    /// A validated new binary is installed and nothing is running: restart on it.
-    Upgrade,
+    /// A validated new binary is installed at this path and can take over.
+    Upgrade(PathBuf),
 }
 
 /// Pause before retrying a project whose instance failed to build (e.g. an unreachable remote).
@@ -55,11 +54,10 @@ pub struct MultiRepoBroker {
     build_retry_at: BTreeMap<PathBuf, Instant>,
     /// Builds that outlived [`BUILD_GRACE`]; they hold their `root_dir` and slots.
     building: Vec<PendingBuild>,
-    /// Aborts clones, fetches and pushes of instances built here once the daemon stops.
-    network_cancel: Arc<AtomicBool>,
+    /// Shared by the instances built here.
+    build: BuildContext,
     /// Draining for a binary upgrade: no instance (including new ones) starts slot runs.
     upgrade_draining: bool,
-    github_api_base: String,
 }
 
 impl MultiRepoBroker {
@@ -71,18 +69,26 @@ impl MultiRepoBroker {
             desired: Vec::new(),
             build_retry_at: BTreeMap::new(),
             building: Vec::new(),
-            network_cancel: Arc::default(),
+            build: BuildContext {
+                github_api_base: "https://api.github.com".into(),
+                ..BuildContext::default()
+            },
             upgrade_draining: false,
-            github_api_base: "https://api.github.com".into(),
         }
     }
 
     /// An empty broker whose projects come from [`Self::set_desired`].
     pub fn with_github_api_base(github_api_base: &str) -> Self {
-        Self {
-            github_api_base: github_api_base.to_owned(),
-            ..Self::new(Vec::new())
-        }
+        let mut broker = Self::new(Vec::new());
+        broker.build.github_api_base = github_api_base.to_owned();
+        broker
+    }
+
+    /// Runs local slot commands under supervisors started from `exe`, which outlive this process.
+    #[must_use]
+    pub fn with_supervisor_exe(mut self, exe: Option<PathBuf>) -> Self {
+        self.build.supervisor_exe = exe;
+        self
     }
 
     /// Sets the projects to run (disjoint `root_dir`s and slots, see [`ProjectSet`]). Running
@@ -168,11 +174,8 @@ impl MultiRepoBroker {
             if occupied {
                 continue;
             }
-            let (task_cfg, api_base) = (cfg.clone(), self.github_api_base.clone());
-            let cancel = Arc::clone(&self.network_cancel);
-            let task = tokio::task::spawn_blocking(move || {
-                build_cancellable(&task_cfg, &api_base, cancel)
-            });
+            let (task_cfg, ctx) = (cfg.clone(), self.build.clone());
+            let task = tokio::task::spawn_blocking(move || build_with(&task_cfg, &ctx));
             let build = PendingBuild { cfg, task };
             changed |= self.advance_build(build, BUILD_GRACE, mono).await;
         }
@@ -343,15 +346,34 @@ impl MultiRepoBroker {
         }
     }
 
-    pub fn is_idle(&self) -> bool {
-        self.instances.iter().all(|inst| inst.orch.is_idle())
+    /// Nothing runs that another process could not take over.
+    pub fn can_hand_over(&self) -> bool {
+        self.building.is_empty()
+            && self
+                .instances
+                .iter()
+                .all(|inst| inst.orch.can_hand_over() && !inst.is_fetching())
     }
 
+    /// Stops everything.
     pub async fn shutdown_all(&self) {
-        self.network_cancel.store(true, Ordering::Relaxed);
+        self.stop_slots(|_, _| true).await;
+    }
+
+    /// Stops everything except the runs the next process can attach to.
+    pub async fn shutdown_for_handover(&self) {
+        self.stop_slots(|inst, slot| !inst.orch.ci.outlives_daemon(slot))
+            .await;
+    }
+
+    async fn stop_slots(&self, stops: impl Fn(&ManagedRepoInstance, SlotId) -> bool) {
+        self.build.cancel.store(true, Ordering::Relaxed);
         for inst in &self.instances {
             inst.orch.git.cancel_network();
             for s in inst.orch.all_slots() {
+                if !stops(inst, s) {
+                    continue;
+                }
                 let _ = CiBackend::cancel_slot(&inst.orch.ci, s).await;
             }
             inst.orch.flush_plugins().await;
@@ -690,7 +712,7 @@ mod tests {
             .unwrap(),
         );
         let mut broker =
-            MultiRepoBroker::new(vec![assemble_repo_instance(cfg, git, forge).unwrap()]);
+            MultiRepoBroker::new(vec![assemble_repo_instance(cfg, git, forge, None).unwrap()]);
         let t0 = Instant::now();
         let hints = ["corp/repo-alpha".to_owned()];
         broker.tick_all(1_000, t0, &[]).await;

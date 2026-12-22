@@ -229,7 +229,7 @@ async fn orchestrator_holds_verified_batch_on_pre_land_freeze_and_delivers_orca_
     // Simulate daemon restart from SQLite while frozen (`load_for_daemon_boot`):
     drop(orch);
     let reboot_store = SqliteStore::open(&server_root.join("state.db")).unwrap();
-    let reboot_state = reboot_store.load_for_daemon_boot().unwrap();
+    let reboot_state = reboot_store.load_for_daemon_boot(|_| false).unwrap();
     assert_eq!(reboot_state.policy_held_lands.len(), 1);
     let forge_hook2 = forge.clone();
     let mut orch = Orchestrator::new(reboot_state, settings, git.clone(), forge, ci, reboot_store)

@@ -119,7 +119,7 @@ async fn pr_landed_right_before_a_crash_is_closed_after_restart() {
     );
     let store = SqliteStore::open(&root.join("state.db")).unwrap();
     store.save_state(&state, 1_000).unwrap();
-    let restored = store.load_for_daemon_boot().unwrap();
+    let restored = store.load_for_daemon_boot(|_| false).unwrap();
 
     let forge = FakeForge::new(tip, vec![candidate(&origin.feature)]);
     let mut orch = orchestrator(&cfg, &root, restored, forge.clone());

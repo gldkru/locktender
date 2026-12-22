@@ -293,7 +293,7 @@ fn daemon_boot_recovery_clears_interrupted_landing_and_assembling_while_preservi
 
     // Re-open (exercising idempotent `PRAGMA user_version` migration) and boot-restore:
     let reopened = SqliteStore::open(&db_path).unwrap();
-    let booted = reopened.load_for_daemon_boot().unwrap();
+    let booted = reopened.load_for_daemon_boot(|_| false).unwrap();
     assert!(booted.assembling.is_empty());
     assert!(booted.active_batches.is_empty());
     assert!(

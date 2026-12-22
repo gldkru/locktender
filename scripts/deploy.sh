@@ -3,8 +3,7 @@
 #
 # Syncs the sources, then builds, validates and atomically installs the binaries in a
 # transient systemd user unit on the host (survives a dropped SSH session). Nothing here
-# stops the daemon: it notices the new binary, stops starting new slot runs, and restarts
-# itself once idle (see `crates/locktender-cli/src/upgrade.rs`).
+# stops the daemon: it notices the new binary and replaces itself with it (see `crates/locktender-cli/src/upgrade.rs`).
 #
 #   LOCKTENDER_HOST=ci-host scripts/deploy.sh           # start the upgrade and return
 #   LOCKTENDER_HOST=ci-host scripts/deploy.sh --wait    # stream the build and wait for the install
@@ -39,5 +38,5 @@ ssh -n "$host" systemd-run --user --collect --unit=locktender-upgrade \
 if [[ ${#wait_flags[@]} -eq 0 ]]; then
   echo "upgrade to $commit started on $host"
   echo "  build:  ssh $host journalctl --user -u locktender-upgrade -f"
-  echo "  daemon: ssh $host journalctl --user -u locktender -g 'upgrade|restarting|daemon online'"
+  echo "  daemon: ssh $host journalctl --user -u locktender -g 'upgrading|switching|daemon online'"
 fi

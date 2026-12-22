@@ -39,12 +39,24 @@ async fn shut_down(broker: &MultiRepoBroker) -> DaemonExit {
     DaemonExit::Shutdown
 }
 
+/// This very binary, also after another one was installed at its path.
+fn supervisor_exe() -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        Some(PathBuf::from("/proc/self/exe"))
+    } else if cfg!(unix) {
+        std::env::current_exe().ok()
+    } else {
+        None
+    }
+}
+
 pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Result<DaemonExit> {
     let mut shutdown = ShutdownSignal::install().context("failed to install signal handlers")?;
     let mut root = DaemonConfig::load(config_path)?;
     let webhooks = root.webhooks()?;
     let mut projects = ProjectSet::default();
-    let mut broker = MultiRepoBroker::with_github_api_base(github_api_base);
+    let mut broker = MultiRepoBroker::with_github_api_base(github_api_base)
+        .with_supervisor_exe(supervisor_exe());
     refresh_projects(&root, &mut projects, &mut broker);
     if shutdown
         .guard(broker.reconcile(Instant::now()))
@@ -175,7 +187,7 @@ pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Re
                 }
                 steps.push(watcher.poll(
                     Fingerprint::of(watcher.exe()),
-                    broker.is_idle(),
+                    broker.can_hand_over(),
                     Instant::now(),
                 ));
                 for step in steps {
@@ -191,7 +203,7 @@ pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Re
                         }
                         UpgradeStep::StartDrain => {
                             println!(
-                                "[locktender] draining for upgrade: no new slot runs; restarting once idle"
+                                "[locktender] upgrading: no new slot runs until the new binary takes over"
                             );
                             broker.set_draining(true);
                         }
@@ -201,12 +213,12 @@ pub async fn run_daemon(config_path: &Path, github_api_base: &str) -> anyhow::Re
                         }
                         UpgradeStep::Exit { forced } => {
                             println!(
-                                "[locktender] restarting on new binary ({}): leaving {}",
-                                if forced { "drain deadline passed, cancelling active slots" } else { "idle" },
+                                "[locktender] switching to the new binary{}: leaving {}",
+                                if forced { " (deadline passed, cancelling runs that cannot be handed over)" } else { "" },
                                 build_version()
                             );
-                            broker.shutdown_all().await;
-                            return Ok(DaemonExit::Upgrade);
+                            broker.shutdown_for_handover().await;
+                            return Ok(DaemonExit::Upgrade(watcher.exe().to_path_buf()));
                         }
                     }
                 }

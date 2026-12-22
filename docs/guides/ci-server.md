@@ -10,7 +10,7 @@ You run 10–100 coding agents (or a busy team) against one repository, often a 
 - Warm worktrees that keep `target/`, `node_modules/` and similar caches between batches.
 - Disjoint path lanes for a monorepo (`[scopes.<name>]`, [RFC 0007](../rfc/0007-disjoint-path-queues.md)).
 - Flaky-test retry, audit and temporary quarantine driven by JUnit XML ([RFC 0005](../rfc/0005-flaky-audit-quarantine-and-orca.md)).
-- A `systemd --user` service that drains and restarts itself on in-place upgrades.
+- A `systemd --user` service that upgrades itself in place without interrupting running tests.
 
 ## Setup
 
@@ -140,7 +140,7 @@ You run 10–100 coding agents (or a busy team) against one repository, often a 
    journalctl --user -u locktender -f
    ```
 
-   `Restart=on-failure` (or `always`) is required: an upgrade ends with exit code 75 and relies on systemd to start the new binary. Put forge tokens (`GITHUB_TOKEN`, `GITLAB_TOKEN`) in an `EnvironmentFile=` if you use a forge.
+   Keep `Restart=on-failure` (or `always`): it restarts the daemon after a crash, or with exit code 75 if an upgrade could not replace the process. With `KillMode=process` running tests also survive a crash of the daemon. Put forge tokens (`GITHUB_TOKEN`, `GITLAB_TOKEN`) in an `EnvironmentFile=` if you use a forge.
 
 6. **Optional: hard resource isolation.** On a host shared with other services, set `max_cores` / `max_ram_gb` and `enforce_cgroup = true` so each slot runs in a `systemd-run --user --scope` with CPU and memory limits and detached children are killed with the slot. Details and caveats: [Resource isolation](../OPERATIONS.md#resource-isolation-systemd---user--cgroup-v2) and [FAQ 2](../FAQ_AND_RECIPES.md#2-how-do-i-limit-locktender-on-a-shared-server-that-isnt-100-dedicated-to-ci).
 
@@ -194,7 +194,7 @@ locktender flaky resolve --config ~/.config/locktender/locktender.toml --test "p
 LOCKTENDER_HOST=ci-host scripts/deploy.sh --wait
 ```
 
-The script builds on the host, validates the new binary with `check-config`, and installs it atomically. The running daemon notices the new binary, drains (no new batches; the running batch finishes and lands), exits with status 75, and systemd starts the new version. Variables and verification: [In-Place Upgrades](../OPERATIONS.md#8-in-place-upgrades).
+The script builds on the host, validates the new binary with `check-config`, and installs it atomically. The running daemon notices the new binary and replaces itself with it within seconds; local tests keep running, Docker and SSH runs are waited for. Variables and verification: [In-Place Upgrades](../OPERATIONS.md#8-in-place-upgrades).
 
 **Config changes.** Edit the TOML, run `check-config`, then `systemctl --user restart locktender`. See [FAQ 8.9](../FAQ_AND_RECIPES.md#89-zero-downtime-config-tuning).
 
@@ -214,7 +214,7 @@ Several repos behind one forge token is Tier 2 (experimental).
 - `enforce_cgroup` and PSI-based pressure limits need Linux with cgroup v2 and `systemd --user`; on macOS they are unavailable.
 - Without JUnit XML at `$LOCKTENDER_JUNIT_PATH`, flaky handling falls back to coarse stage-level or log-parsed results.
 - Quarantine is temporary by design (TTL); fix the test, then `locktender flaky resolve`.
-- A drain is capped at 60 minutes; after that the daemon exits anyway and requeues the interrupted batch.
+- An upgrade waits at most 60 minutes for Docker, SSH and external CI runs; after that it requeues the interrupted batch.
 - Remote slots (`[[runner.remote_slots]]`, [FAQ 6](../FAQ_AND_RECIPES.md#6-how-do-i-scale-one-locktender-queue-across-a-second-ci-server-over-ssh)) and Docker slots are Tier 2.
 
 ## Next steps
